@@ -34,6 +34,7 @@ if (isTestingEnv)
         Llm = engineConfig.Llm,
         SearXng = engineConfig.SearXng,
         Crawl = engineConfig.Crawl,
+        Fetch = engineConfig.Fetch,
     };
 }
 
@@ -47,6 +48,9 @@ builder.Services.AddSingleton(engineConfig.SearXng);
 
 // Register Crawl config so crawling slices can get it via DI
 builder.Services.AddSingleton(engineConfig.Crawl);
+
+// Register Fetch config so fetch slices can get it via DI
+builder.Services.AddSingleton(engineConfig.Fetch);
 
 // Register pipeline
 builder.Services.AddIntelligencePipeline();
