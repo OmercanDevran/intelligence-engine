@@ -575,4 +575,219 @@ public class PipelineIntegrationTests
         Assert.NotNull(asset);
         Assert.Empty(asset.Sources);
     }
+
+    // ── Required BFS tests (card #1119) ──────────────────────────────────────
+
+    [Fact]
+    public async Task Pipeline_BFS_MaxDepth0_Sources_IsEmpty()
+    {
+        // Arrange — MaxDepth=0 means no BFS at all; even with links in HTML,
+        // Asset.Sources must be empty.
+        const string childUrl1 = "https://example.com/link1";
+        const string childUrl2 = "https://example.com/link2";
+
+        var htmlWithLinks = $@"<html><body>
+            <a href=""{childUrl1}"">link1</a>
+            <a href=""{childUrl2}"">link2</a>
+        </body></html>";
+
+        var handler = new MockHttpMessageHandler(htmlWithLinks);
+        var httpClient = new HttpClient(handler);
+        var sp = BuildServiceProvider(httpClient);
+        var registry = BuildRegistry();
+        var builder = new PipelineBuilder(registry, sp);
+
+        var config = new EngineConfig
+        {
+            Pipeline = ["intent", "fetch", "bypass", "extract", "enrich", "store"],
+            IntentProvider = "keyword",
+            FetchProvider = "http-direct",
+            BypassProvider = "none",
+            ExtractProvider = "llm-stub",
+            EnrichProvider = "tmdb-stub",
+            StoreProvider = "inmemory",
+            Crawl = new CrawlConfig
+            {
+                MaxDepth = 0   // explicitly zero — no crawl
+            }
+        };
+
+        var pipeline = builder.Build(config);
+
+        // Act
+        var asset = await pipeline.RunAsync("The Matrix movie");
+
+        // Assert — no BFS, so Sources is empty
+        Assert.NotNull(asset);
+        Assert.Empty(asset.Sources);
+    }
+
+    [Fact]
+    public async Task Pipeline_BFS_MaxDepth1_Sources_ContainsCrawledUrls()
+    {
+        // Arrange — seed page links to 2 absolute child URLs; MaxDepth=1 should
+        // crawl both and add them to Asset.Sources.
+        const string childUrl1 = "https://example.com/crawled1";
+        const string childUrl2 = "https://example.com/crawled2";
+
+        var seedHtml = $@"<html><body>Seed page
+            <a href=""{childUrl1}"">Page 1</a>
+            <a href=""{childUrl2}"">Page 2</a>
+        </body></html>";
+
+        var routes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [childUrl1] = "<html><body>child1</body></html>",
+            [childUrl2] = "<html><body>child2</body></html>"
+        };
+
+        // seedHtml returned for any URL not explicitly in routes (incl. seed)
+        var handler = new UrlRoutingHttpMessageHandler(routes, defaultHtml: seedHtml);
+        var httpClient = new HttpClient(handler);
+        var sp = BuildServiceProvider(httpClient);
+        var registry = BuildRegistry();
+        var builder = new PipelineBuilder(registry, sp);
+
+        var config = new EngineConfig
+        {
+            Pipeline = ["intent", "fetch", "bypass", "extract"],
+            IntentProvider = "keyword",
+            FetchProvider = "http-direct",
+            BypassProvider = "none",
+            ExtractProvider = "llm-stub",
+            EnrichProvider = "tmdb-stub",
+            StoreProvider = "inmemory",
+            Crawl = new CrawlConfig
+            {
+                MaxDepth = 1,
+                MaxUrlsPerDepth = 10,
+                MaxTotalUrls = 20
+            }
+        };
+
+        var pipeline = builder.Build(config);
+
+        // Act
+        var asset = await pipeline.RunAsync("The Matrix movie");
+
+        // Assert — Sources should contain SourceRecord entries for both child URLs
+        Assert.NotNull(asset.Sources);
+        Assert.True(asset.Sources.Count >= 2,
+            $"Expected at least 2 sources, got {asset.Sources.Count}");
+
+        var sourceUrls = asset.Sources.Select(s => s.SourceUrl)
+                                      .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(childUrl1, sourceUrls);
+        Assert.Contains(childUrl2, sourceUrls);
+    }
+
+    [Fact]
+    public async Task Pipeline_BFS_MaxUrlsPerDepth_CapsDiscoveredUrls()
+    {
+        // Arrange — seed links to 3 children; MaxUrlsPerDepth=1 → only 1 extra
+        // URL should appear in Sources.
+        const string childUrl1 = "https://example.com/cap1";
+        const string childUrl2 = "https://example.com/cap2";
+        const string childUrl3 = "https://example.com/cap3";
+
+        var seedHtml = $@"<html><body>
+            <a href=""{childUrl1}"">link1</a>
+            <a href=""{childUrl2}"">link2</a>
+            <a href=""{childUrl3}"">link3</a>
+        </body></html>";
+
+        var routes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [childUrl1] = "<html><body>child1</body></html>",
+            [childUrl2] = "<html><body>child2</body></html>",
+            [childUrl3] = "<html><body>child3</body></html>"
+        };
+
+        var handler = new UrlRoutingHttpMessageHandler(routes, defaultHtml: seedHtml);
+        var httpClient = new HttpClient(handler);
+        var sp = BuildServiceProvider(httpClient);
+        var registry = BuildRegistry();
+        var builder = new PipelineBuilder(registry, sp);
+
+        var config = new EngineConfig
+        {
+            Pipeline = ["fetch", "bypass", "extract"],
+            IntentProvider = "keyword",
+            FetchProvider = "http-direct",
+            BypassProvider = "none",
+            ExtractProvider = "llm-stub",
+            EnrichProvider = "tmdb-stub",
+            StoreProvider = "inmemory",
+            Crawl = new CrawlConfig
+            {
+                MaxDepth = 1,
+                MaxUrlsPerDepth = 1,   // cap at 1 discovered URL per level
+                MaxTotalUrls = 100
+            }
+        };
+
+        var pipeline = builder.Build(config);
+
+        // Act
+        var asset = await pipeline.RunAsync("The Matrix movie");
+
+        // Assert — seed (1) + 1 capped BFS child = 2 total sources
+        Assert.NotNull(asset.Sources);
+        Assert.Equal(2, asset.Sources.Count);
+    }
+
+    [Fact]
+    public async Task Pipeline_BFS_FollowDomains_FiltersOffDomainLinks()
+    {
+        // Arrange — seed page has links to both allowed.com and blocked.com;
+        // only allowed.com should appear in Sources.
+        const string allowedUrl = "https://allowed.com/page1";
+        const string blockedUrl = "https://blocked.com/page2";
+
+        var seedHtml = $@"<html><body>
+            <a href=""{allowedUrl}"">allowed</a>
+            <a href=""{blockedUrl}"">blocked</a>
+        </body></html>";
+
+        var routes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [allowedUrl] = "<html><body>allowed content</body></html>",
+            [blockedUrl] = "<html><body>blocked content</body></html>"
+        };
+
+        var handler = new UrlRoutingHttpMessageHandler(routes, defaultHtml: seedHtml);
+        var httpClient = new HttpClient(handler);
+        var sp = BuildServiceProvider(httpClient);
+        var registry = BuildRegistry();
+        var builder = new PipelineBuilder(registry, sp);
+
+        var config = new EngineConfig
+        {
+            Pipeline = ["fetch", "bypass", "extract"],
+            IntentProvider = "keyword",
+            FetchProvider = "http-direct",
+            BypassProvider = "none",
+            ExtractProvider = "llm-stub",
+            EnrichProvider = "tmdb-stub",
+            StoreProvider = "inmemory",
+            Crawl = new CrawlConfig
+            {
+                MaxDepth = 1,
+                MaxUrlsPerDepth = 10,
+                MaxTotalUrls = 20,
+                FollowDomains = ["allowed.com"]
+            }
+        };
+
+        var pipeline = builder.Build(config);
+
+        // Act
+        var asset = await pipeline.RunAsync("The Matrix movie");
+
+        // Assert — allowed.com URL present; blocked.com URL absent
+        Assert.NotNull(asset.Sources);
+        var sourceUrls = asset.Sources.Select(s => s.SourceUrl).ToList();
+        Assert.Contains(allowedUrl, sourceUrls);
+        Assert.DoesNotContain(blockedUrl, sourceUrls);
+    }
 }
