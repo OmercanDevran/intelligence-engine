@@ -35,4 +35,5 @@ public sealed class EngineConfig
     public DownloadConfig Download { get; init; } = new();
     public StoreConfig Store { get; init; } = new();
     public LlmConfig Llm { get; init; } = new();
+    public SearXngConfig SearXng { get; init; } = new();
 }
