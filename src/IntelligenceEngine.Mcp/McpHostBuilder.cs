@@ -1,6 +1,8 @@
 using IntelligenceEngine.Core.Interfaces;
 using IntelligenceEngine.Mcp.Tools;
 using IntelligenceEngine.Pipeline;
+using IntelligenceEngine.Slices.Store;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -25,6 +27,11 @@ public static class McpHostBuilder
 
                 // Register HTTP client factory (required by some slices)
                 services.AddHttpClient();
+
+                // Register EF Core DbContext (InMemory) and asset repository
+                services.AddDbContext<AssetDbContext>(opts =>
+                    opts.UseInMemoryDatabase("mcp-intelligence"));
+                services.AddScoped<IAssetRepository, EfAssetRepository>();
 
                 // Register MCP server with stdio transport and tool types
                 services.AddMcpServer()

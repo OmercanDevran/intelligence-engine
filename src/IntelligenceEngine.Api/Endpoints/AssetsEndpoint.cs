@@ -26,17 +26,29 @@ public static class AssetsEndpoint
         .Produces(StatusCodes.Status404NotFound);
 
         // GET /assets?query=&type=
+        // `type` filters by provider name; `query` performs a case-insensitive
+        // title/description text search applied after the provider filter.
         app.MapGet("/assets", async (
             string? query,
             string? type,
             IAssetRepository repo,
             CancellationToken ct) =>
         {
-            // Use provider as a rough grouping key; list all if no filter
-            // IAssetRepository.ListByProviderAsync is provider-scoped;
-            // we expose a simple search by listing across known providers.
-            var provider = query ?? type ?? string.Empty;
+            // `type` maps to provider; use empty string to list across all providers
+            var provider = type ?? string.Empty;
             var assets = await repo.ListByProviderAsync(provider, skip: 0, take: 100, ct);
+
+            // Apply optional text search over title and description in memory
+            if (!string.IsNullOrWhiteSpace(query))
+            {
+                var q = query.Trim();
+                assets = assets
+                    .Where(a =>
+                        a.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                        (a.Description != null && a.Description.Contains(q, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+            }
+
             return Results.Ok(assets);
         })
         .WithName("ListAssets")
