@@ -32,6 +32,7 @@ if (isTestingEnv)
         Download = engineConfig.Download,
         Store = engineConfig.Store,
         Llm = engineConfig.Llm,
+        SearXng = engineConfig.SearXng,
     };
 }
 
@@ -39,6 +40,9 @@ builder.Services.AddSingleton(engineConfig);
 
 // Register LLM config so slices (LlmIntentSlice, LlmExtractSlice) can get it via DI
 builder.Services.AddSingleton(engineConfig.Llm);
+
+// Register SearXNG config so SearXngFetchSlice can get it via DI
+builder.Services.AddSingleton(engineConfig.SearXng);
 
 // Register pipeline
 builder.Services.AddIntelligencePipeline();

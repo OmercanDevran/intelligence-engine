@@ -1,0 +1,24 @@
+version: "3.9"
+
+services:
+  searxng:
+    image: searxng/searxng:latest
+    ports:
+      - "8080:8080"
+    environment:
+      - SEARXNG_SECRET_KEY=changeme
+    volumes:
+      - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - IntelligenceEngine__FetchProvider=searxng
+      - IntelligenceEngine__SearXng__BaseUrl=http://searxng:8080
+    depends_on:
+      - searxng
+    ports:
+      - "5000:8080"

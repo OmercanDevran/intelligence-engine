@@ -1,0 +1,7 @@
+# Minimal SearXNG settings to enable JSON API output
+use_default_settings: true
+
+search:
+  formats:
+    - html
+    - json

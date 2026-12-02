@@ -265,6 +265,7 @@ public class PipelineIntegrationTests
         Assert.NotNull(registry.Resolve("llm-stub"));
         Assert.NotNull(registry.Resolve("tmdb-stub"));
         Assert.NotNull(registry.Resolve("inmemory"));
+        Assert.NotNull(registry.Resolve("searxng"));
     }
 
     [Fact]
