@@ -299,4 +299,280 @@ public class PipelineIntegrationTests
         Assert.True(asset.Enrichments.RootElement.TryGetProperty("title", out _),
             "Enrichments should contain a 'title' field from TMDB stub");
     }
+
+    // ── BFS tests ─────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// A mock HTTP handler that maps specific URLs to HTML responses.
+    /// Unrecognised URLs return a minimal page with no links.
+    /// </summary>
+    private sealed class UrlRoutingHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Dictionary<string, string> _routes;
+        private readonly string _defaultHtml;
+
+        public UrlRoutingHttpMessageHandler(
+            Dictionary<string, string> routes,
+            string defaultHtml = "<html><body>no links</body></html>")
+        {
+            _routes = routes;
+            _defaultHtml = defaultHtml;
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri?.ToString() ?? string.Empty;
+            var html = _routes.TryGetValue(url, out var page) ? page : _defaultHtml;
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(html),
+                RequestMessage = request
+            };
+            return Task.FromResult(response);
+        }
+    }
+
+    [Fact]
+    public async Task Pipeline_BFS_MaxDepth1_SourcesContainSeedAndLinkedUrls()
+    {
+        // Arrange — seed page links to two child URLs.
+        // The defaultHtml (returned for any unrecognised URL including the google search)
+        // contains links to two child pages.
+        const string childUrl1 = "https://example.com/page1";
+        const string childUrl2 = "https://example.com/page2";
+
+        var seedHtml = $@"<html><body>Seed
+            <a href=""{childUrl1}"">Page 1</a>
+            <a href=""{childUrl2}"">Page 2</a>
+        </body></html>";
+
+        // child pages have no outbound links
+        var routes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [childUrl1] = "<html><body>child1</body></html>",
+            [childUrl2] = "<html><body>child2</body></html>"
+        };
+
+        // seedHtml is the default — returned for any URL not explicitly in routes
+        var handler = new UrlRoutingHttpMessageHandler(routes, defaultHtml: seedHtml);
+        var httpClient = new HttpClient(handler);
+        var sp = BuildServiceProvider(httpClient);
+        var registry = BuildRegistry();
+        var builder = new PipelineBuilder(registry, sp);
+
+        var config = new EngineConfig
+        {
+            Pipeline = ["intent", "fetch", "bypass", "extract"],
+            IntentProvider = "keyword",
+            FetchProvider = "http-direct",
+            BypassProvider = "none",
+            ExtractProvider = "llm-stub",
+            EnrichProvider = "tmdb-stub",
+            StoreProvider = "inmemory",
+            Crawl = new CrawlConfig
+            {
+                MaxDepth = 1,
+                MaxUrlsPerDepth = 10,
+                MaxTotalUrls = 20
+            }
+        };
+
+        var pipeline = builder.Build(config);
+
+        // Act
+        var asset = await pipeline.RunAsync("The Matrix movie");
+
+        // Assert — Sources should contain the seed + 2 child URLs
+        Assert.NotNull(asset.Sources);
+        Assert.True(asset.Sources.Count >= 2, $"Expected at least 2 sources, got {asset.Sources.Count}");
+
+        var sourceUrls = asset.Sources.Select(s => s.SourceUrl).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(childUrl1, sourceUrls);
+        Assert.Contains(childUrl2, sourceUrls);
+    }
+
+    [Fact]
+    public async Task Pipeline_BFS_MaxUrlsPerDepth_CapsLinksPerLevel()
+    {
+        // Arrange — seed links to 5 children; MaxUrlsPerDepth=2 → only 2 fetched.
+        // The seed HTML is returned as defaultHtml for any unrecognised URL (google search etc.)
+        var links = Enumerable.Range(1, 5)
+            .Select(i => $"https://example.com/page{i}")
+            .ToArray();
+
+        var hrefs = string.Concat(links.Select(u => $@"<a href=""{u}"">link</a>"));
+        var seedHtml = $"<html><body>{hrefs}</body></html>";
+
+        var routes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var l in links)
+            routes[l] = "<html><body>child</body></html>";
+
+        var handler = new UrlRoutingHttpMessageHandler(routes, defaultHtml: seedHtml);
+        var httpClient = new HttpClient(handler);
+        var sp = BuildServiceProvider(httpClient);
+        var registry = BuildRegistry();
+        var builder = new PipelineBuilder(registry, sp);
+
+        var config = new EngineConfig
+        {
+            Pipeline = ["fetch", "bypass", "extract"],
+            IntentProvider = "keyword",
+            FetchProvider = "http-direct",
+            BypassProvider = "none",
+            ExtractProvider = "llm-stub",
+            EnrichProvider = "tmdb-stub",
+            StoreProvider = "inmemory",
+            Crawl = new CrawlConfig
+            {
+                MaxDepth = 1,
+                MaxUrlsPerDepth = 2,
+                MaxTotalUrls = 100
+            }
+        };
+
+        var pipeline = builder.Build(config);
+
+        // Act
+        var asset = await pipeline.RunAsync("The Matrix movie");
+
+        // Assert — seed + 2 BFS children = 3 total sources
+        Assert.NotNull(asset.Sources);
+        Assert.Equal(3, asset.Sources.Count);
+    }
+
+    [Fact]
+    public async Task Pipeline_BFS_MaxTotalUrls_HardCap()
+    {
+        // Arrange — seed links to 10 children; MaxTotalUrls=4 → seed + 3 BFS.
+        // seedHtml is returned as the default for any unrecognised URL (google search etc.)
+        var links = Enumerable.Range(1, 10)
+            .Select(i => $"https://example.com/page{i}")
+            .ToArray();
+
+        var hrefs = string.Concat(links.Select(u => $@"<a href=""{u}"">link</a>"));
+        var seedHtml = $"<html><body>{hrefs}</body></html>";
+
+        var routes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var l in links)
+            routes[l] = "<html><body>child</body></html>";
+
+        var handler = new UrlRoutingHttpMessageHandler(routes, defaultHtml: seedHtml);
+        var httpClient = new HttpClient(handler);
+        var sp = BuildServiceProvider(httpClient);
+        var registry = BuildRegistry();
+        var builder = new PipelineBuilder(registry, sp);
+
+        var config = new EngineConfig
+        {
+            Pipeline = ["fetch", "bypass", "extract"],
+            IntentProvider = "keyword",
+            FetchProvider = "http-direct",
+            BypassProvider = "none",
+            ExtractProvider = "llm-stub",
+            EnrichProvider = "tmdb-stub",
+            StoreProvider = "inmemory",
+            Crawl = new CrawlConfig
+            {
+                MaxDepth = 1,
+                MaxUrlsPerDepth = 100,
+                MaxTotalUrls = 4
+            }
+        };
+
+        var pipeline = builder.Build(config);
+
+        // Act
+        var asset = await pipeline.RunAsync("The Matrix movie");
+
+        // Assert — hard cap of 4 total (seed counts as 1, so 3 BFS children)
+        Assert.NotNull(asset.Sources);
+        Assert.Equal(4, asset.Sources.Count);
+    }
+
+    [Fact]
+    public async Task Pipeline_BFS_FollowDomains_FiltersOffDomainUrls()
+    {
+        // Arrange — seed page has links to both allowed and disallowed domains.
+        // seedHtml is returned as the default for any unrecognised URL (google search etc.)
+        const string allowedUrl = "https://allowed.com/page1";
+        const string blockedUrl = "https://blocked.com/page2";
+
+        var seedHtml = $@"<html><body>
+            <a href=""{allowedUrl}"">allowed</a>
+            <a href=""{blockedUrl}"">blocked</a>
+        </body></html>";
+
+        var routes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [allowedUrl] = "<html><body>allowed content</body></html>",
+            [blockedUrl] = "<html><body>blocked content</body></html>"
+        };
+
+        var handler = new UrlRoutingHttpMessageHandler(routes, defaultHtml: seedHtml);
+        var httpClient = new HttpClient(handler);
+        var sp = BuildServiceProvider(httpClient);
+        var registry = BuildRegistry();
+        var builder = new PipelineBuilder(registry, sp);
+
+        var config = new EngineConfig
+        {
+            Pipeline = ["fetch", "bypass", "extract"],
+            IntentProvider = "keyword",
+            FetchProvider = "http-direct",
+            BypassProvider = "none",
+            ExtractProvider = "llm-stub",
+            EnrichProvider = "tmdb-stub",
+            StoreProvider = "inmemory",
+            Crawl = new CrawlConfig
+            {
+                MaxDepth = 1,
+                MaxUrlsPerDepth = 10,
+                MaxTotalUrls = 20,
+                FollowDomains = ["allowed.com"]
+            }
+        };
+
+        var pipeline = builder.Build(config);
+
+        // Act
+        var asset = await pipeline.RunAsync("The Matrix movie");
+
+        // Assert — only seed + allowedUrl in sources; blocked.com filtered out
+        Assert.NotNull(asset.Sources);
+        var sourceUrls = asset.Sources.Select(s => s.SourceUrl).ToList();
+        Assert.Contains(allowedUrl, sourceUrls);
+        Assert.DoesNotContain(blockedUrl, sourceUrls);
+    }
+
+    [Fact]
+    public async Task Pipeline_BFS_MaxDepth0_SourcesIsEmpty()
+    {
+        // Arrange — MaxDepth=0 means no BFS; Sources should remain empty
+        var sp = BuildServiceProvider();
+        var registry = BuildRegistry();
+        var builder = new PipelineBuilder(registry, sp);
+
+        var config = new EngineConfig
+        {
+            Pipeline = ["intent", "fetch", "bypass", "extract", "enrich", "store"],
+            IntentProvider = "keyword",
+            FetchProvider = "http-direct",
+            BypassProvider = "none",
+            ExtractProvider = "llm-stub",
+            EnrichProvider = "tmdb-stub",
+            StoreProvider = "inmemory"
+            // Crawl defaults to MaxDepth=0
+        };
+
+        var pipeline = builder.Build(config);
+
+        // Act
+        var asset = await pipeline.RunAsync("The Matrix movie");
+
+        // Assert — no BFS, so Sources is empty
+        Assert.NotNull(asset);
+        Assert.Empty(asset.Sources);
+    }
 }
