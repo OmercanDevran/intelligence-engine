@@ -9,6 +9,7 @@ using IntelligenceEngine.Slices.Extract;
 using IntelligenceEngine.Slices.Fetch;
 using IntelligenceEngine.Slices.Intent;
 using IntelligenceEngine.Slices.Store;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -77,6 +78,10 @@ public class PipelineIntegrationTests
         var clientFactory = new MockHttpClientFactory(client);
         services.AddSingleton<IHttpClientFactory>(clientFactory);
         services.AddSingleton(client);
+
+        // EF Core InMemory database for InMemoryStoreSlice
+        services.AddDbContext<AssetDbContext>(options =>
+            options.UseInMemoryDatabase(Guid.NewGuid().ToString()));
 
         // Add pipeline infrastructure
         services.AddIntelligencePipeline();

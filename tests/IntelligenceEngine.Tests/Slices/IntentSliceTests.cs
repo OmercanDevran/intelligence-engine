@@ -19,14 +19,14 @@ public class IntentSliceTests
     }
 
     [Theory]
-    [InlineData("The Matrix movie",      "movie",   "The Matrix")]
-    [InlineData("Inception film",        "movie",   "Inception")]
-    [InlineData("Harry Potter book",     "book",    "Harry Potter")]
-    [InlineData("Harry Potter novel",    "book",    "Harry Potter")]
-    [InlineData("Beatles album",         "music",   "Beatles")]
-    [InlineData("Breaking Bad series",   "series",  "Breaking Bad")]
-    [InlineData("Breaking Bad tv",       "series",  "Breaking Bad")]
-    [InlineData("unknown query",         "unknown", "unknown query")]
+    [InlineData("The Matrix movie", "movie", "The Matrix")]
+    [InlineData("Inception film", "movie", "Inception")]
+    [InlineData("Harry Potter book", "book", "Harry Potter")]
+    [InlineData("Harry Potter novel", "book", "Harry Potter")]
+    [InlineData("Beatles album", "music", "Beatles")]
+    [InlineData("Breaking Bad series", "series", "Breaking Bad")]
+    [InlineData("Breaking Bad tv", "series", "Breaking Bad")]
+    [InlineData("unknown query", "unknown", "unknown query")]
     public async Task KeywordIntentSlice_ClassifiesQueryCorrectly(
         string input, string expectedType, string expectedCanonical)
     {
@@ -151,7 +151,7 @@ public class IntentSliceTests
     public void IntentResult_InequalityOnDifferentFields()
     {
         var r1 = new IntentResult("movie", "The Matrix");
-        var r2 = new IntentResult("book",  "The Matrix");
+        var r2 = new IntentResult("book", "The Matrix");
 
         Assert.NotEqual(r1, r2);
     }
