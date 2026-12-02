@@ -34,4 +34,5 @@ public sealed class EngineConfig
     public BypassConfig Bypass { get; init; } = new();
     public DownloadConfig Download { get; init; } = new();
     public StoreConfig Store { get; init; } = new();
+    public LlmConfig Llm { get; init; } = new();
 }

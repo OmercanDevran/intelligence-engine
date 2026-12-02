@@ -31,10 +31,14 @@ if (isTestingEnv)
         Bypass = engineConfig.Bypass,
         Download = engineConfig.Download,
         Store = engineConfig.Store,
+        Llm = engineConfig.Llm,
     };
 }
 
 builder.Services.AddSingleton(engineConfig);
+
+// Register LLM config so slices (LlmIntentSlice, LlmExtractSlice) can get it via DI
+builder.Services.AddSingleton(engineConfig.Llm);
 
 // Register pipeline
 builder.Services.AddIntelligencePipeline();
