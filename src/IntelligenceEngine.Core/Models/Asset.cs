@@ -10,6 +10,10 @@ public record Asset
     public Guid Id { get; init; } = Guid.NewGuid();
     public string Provider { get; init; } = string.Empty;
     public string ExternalId { get; init; } = string.Empty;
+
+    /// <summary>Detected asset type (e.g. "movie", "book", "music", "series", "unknown").</summary>
+    public string AssetType { get; init; } = string.Empty;
+
     public string Title { get; init; } = string.Empty;
     public string? Description { get; init; }
     public DateTimeOffset? PublishedAt { get; init; }

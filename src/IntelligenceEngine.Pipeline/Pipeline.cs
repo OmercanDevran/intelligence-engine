@@ -1,0 +1,125 @@
+using IntelligenceEngine.Core.Config;
+using IntelligenceEngine.Core.Models;
+using IntelligenceEngine.Slices.Bypass;
+using IntelligenceEngine.Slices.Enrich;
+using IntelligenceEngine.Slices.Extract;
+using IntelligenceEngine.Slices.Fetch;
+using IntelligenceEngine.Slices.Intent;
+using IntelligenceEngine.Slices.Store;
+
+namespace IntelligenceEngine.Pipeline;
+
+/// <summary>
+/// Runs all configured pipeline stages in order and returns a fully-populated <see cref="Asset"/>.
+/// </summary>
+public sealed class Pipeline : IPipeline
+{
+    private readonly EngineConfig _config;
+    private readonly IIntentSlice _intentSlice;
+    private readonly IFetchSlice _fetchSlice;
+    private readonly IBypassSlice _bypassSlice;
+    private readonly IExtractSlice _extractSlice;
+    private readonly IEnrichSlice _enrichSlice;
+    private readonly IStoreSlice _storeSlice;
+
+    public Pipeline(
+        EngineConfig config,
+        IIntentSlice intentSlice,
+        IFetchSlice fetchSlice,
+        IBypassSlice bypassSlice,
+        IExtractSlice extractSlice,
+        IEnrichSlice enrichSlice,
+        IStoreSlice storeSlice)
+    {
+        _config = config ?? throw new ArgumentNullException(nameof(config));
+        _intentSlice = intentSlice ?? throw new ArgumentNullException(nameof(intentSlice));
+        _fetchSlice = fetchSlice ?? throw new ArgumentNullException(nameof(fetchSlice));
+        _bypassSlice = bypassSlice ?? throw new ArgumentNullException(nameof(bypassSlice));
+        _extractSlice = extractSlice ?? throw new ArgumentNullException(nameof(extractSlice));
+        _enrichSlice = enrichSlice ?? throw new ArgumentNullException(nameof(enrichSlice));
+        _storeSlice = storeSlice ?? throw new ArgumentNullException(nameof(storeSlice));
+    }
+
+    /// <inheritdoc />
+    public async Task<Asset> RunAsync(string query, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+
+        var context = new PipelineContext
+        {
+            Config = _config,
+            CancellationToken = cancellationToken
+        };
+
+        // Track intermediate results
+        IntentResult? intentResult = null;
+        FetchResult? fetchResult = null;
+        BypassResult? bypassResult = null;
+        ExtractResult? extractResult = null;
+        Asset asset = new Asset { Provider = "pipeline", ExternalId = query };
+
+        // Run stages in configured order
+        foreach (var stage in _config.Pipeline)
+        {
+            switch (stage.ToLowerInvariant())
+            {
+                case "intent":
+                    intentResult = await _intentSlice.ExecuteAsync(query, cancellationToken);
+                    context.Items["intent"] = intentResult;
+                    // Rebuild asset with detected type
+                    asset = asset with { AssetType = intentResult.AssetType };
+                    break;
+
+                case "fetch":
+                    var fetchConfig = new FetchSliceConfig(
+                        Url: BuildSearchUrl(intentResult?.CanonicalQuery ?? query),
+                        Provider: _config.FetchProvider);
+                    fetchResult = await _fetchSlice.ExecuteAsync(fetchConfig, cancellationToken);
+                    context.Items["fetch"] = fetchResult;
+                    break;
+
+                case "bypass":
+                    if (fetchResult is null)
+                        throw new InvalidOperationException("'bypass' stage requires 'fetch' to run first.");
+                    var bypassConfig = new BypassSliceConfig(Provider: _config.BypassProvider);
+                    bypassResult = await _bypassSlice.ExecuteAsync((bypassConfig, fetchResult), cancellationToken);
+                    context.Items["bypass"] = bypassResult;
+                    break;
+
+                case "extract":
+                    var htmlContent = bypassResult?.Html ?? fetchResult?.Html ?? string.Empty;
+                    extractResult = await _extractSlice.ExecuteAsync(htmlContent, cancellationToken);
+                    context.Items["extract"] = extractResult;
+                    // Update asset title from extracted data if available
+                    if (extractResult?.Data is not null &&
+                        extractResult.Data.RootElement.TryGetProperty("title", out var titleElem))
+                    {
+                        asset = asset with { Title = titleElem.GetString() ?? asset.Title };
+                    }
+                    break;
+
+                case "enrich":
+                    var enrichResult = await _enrichSlice.ExecuteAsync(asset, cancellationToken);
+                    context.Items["enrich"] = enrichResult;
+                    // Apply enrichment data to the asset
+                    asset = asset with { Enrichments = enrichResult.Data };
+                    break;
+
+                case "store":
+                    var storeResult = await _storeSlice.ExecuteAsync(asset, cancellationToken);
+                    context.Items["store"] = storeResult;
+                    asset = storeResult.Asset;
+                    break;
+
+                default:
+                    // Unknown stage — skip silently
+                    break;
+            }
+        }
+
+        return asset;
+    }
+
+    private static string BuildSearchUrl(string query)
+        => $"https://www.google.com/search?q={Uri.EscapeDataString(query)}";
+}

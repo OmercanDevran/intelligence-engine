@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\IntelligenceEngine.Core\IntelligenceEngine.Core.csproj" />
     <ProjectReference Include="..\..\src\IntelligenceEngine.Slices\IntelligenceEngine.Slices.csproj" />
+    <ProjectReference Include="..\..\src\IntelligenceEngine.Pipeline\IntelligenceEngine.Pipeline.csproj" />
   </ItemGroup>
 
 </Project>
