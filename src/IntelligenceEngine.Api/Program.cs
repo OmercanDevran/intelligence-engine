@@ -32,6 +32,7 @@ if (isTestingEnv)
         Download = engineConfig.Download,
         Store = engineConfig.Store,
         Llm = engineConfig.Llm,
+        SearXng = engineConfig.SearXng,
     };
 }
 
