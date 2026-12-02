@@ -1,3 +1,4 @@
+using IntelligenceEngine.Core.Interfaces;
 using IntelligenceEngine.Core.Models;
 using IntelligenceEngine.Pipeline;
 using Microsoft.AspNetCore.Mvc;
@@ -19,13 +20,19 @@ public static class CrawlEndpoint
         app.MapPost("/crawl", async (
             [FromBody] CrawlRequest request,
             IPipeline pipeline,
+            IAssetRepository repository,
             CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(request.Query))
                 return Results.BadRequest(new { error = "query is required" });
 
             var asset = await pipeline.RunAsync(request.Query, ct);
-            return Results.Ok(asset);
+
+            // Ensure the asset is persisted via the DI-registered repository so that
+            // subsequent GET /assets/{id} requests can find it regardless of which
+            // store slice the pipeline used internally.
+            var saved = await repository.UpsertAsync(asset, ct);
+            return Results.Ok(saved);
         })
         .WithName("PostCrawl")
         .WithSummary("Crawl a query and return an ingested Asset")

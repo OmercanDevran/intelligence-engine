@@ -63,8 +63,10 @@ if (storeProvider == "sqlite")
 else
 {
     // InMemory fallback (used in Development and tests)
+    // Use a fixed name so all scopes share the same in-memory database within a process
+    var inMemoryDbName = $"IntelligenceEngine_{Guid.NewGuid()}";
     builder.Services.AddDbContext<AssetDbContext>(opts =>
-        opts.UseInMemoryDatabase($"IntelligenceEngine_{Guid.NewGuid()}"));
+        opts.UseInMemoryDatabase(inMemoryDbName));
 }
 
 // Register IAssetRepository backed by EF
