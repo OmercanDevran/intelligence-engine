@@ -22,6 +22,7 @@
     <ProjectReference Include="..\..\src\IntelligenceEngine.Core\IntelligenceEngine.Core.csproj" />
     <ProjectReference Include="..\..\src\IntelligenceEngine.Slices\IntelligenceEngine.Slices.csproj" />
     <ProjectReference Include="..\..\src\IntelligenceEngine.Pipeline\IntelligenceEngine.Pipeline.csproj" />
+    <ProjectReference Include="..\..\src\IntelligenceEngine.Mcp\IntelligenceEngine.Mcp.csproj" />
   </ItemGroup>
 
 </Project>
