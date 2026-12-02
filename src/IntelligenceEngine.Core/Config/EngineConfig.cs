@@ -36,4 +36,5 @@ public sealed class EngineConfig
     public StoreConfig Store { get; init; } = new();
     public LlmConfig Llm { get; init; } = new();
     public SearXngConfig SearXng { get; init; } = new();
+    public CrawlConfig Crawl { get; init; } = new();
 }

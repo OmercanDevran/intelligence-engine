@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using IntelligenceEngine.Core.Config;
 using IntelligenceEngine.Core.Models;
 using IntelligenceEngine.Slices.Bypass;
@@ -16,6 +17,7 @@ namespace IntelligenceEngine.Pipeline;
 public sealed class Pipeline : IPipeline
 {
     private readonly EngineConfig _config;
+    private readonly CrawlConfig _crawlConfig;
     private readonly IIntentSlice _intentSlice;
     private readonly IFetchSlice _fetchSlice;
     private readonly IBypassSlice _bypassSlice;
@@ -23,8 +25,14 @@ public sealed class Pipeline : IPipeline
     private readonly IEnrichSlice _enrichSlice;
     private readonly IStoreSlice _storeSlice;
 
+    // Regex to extract absolute http(s) hrefs from HTML
+    private static readonly Regex HrefRegex = new(
+        @"href\s*=\s*[""'](https?://[^""'>\s]+)[""']",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public Pipeline(
         EngineConfig config,
+        CrawlConfig crawlConfig,
         IIntentSlice intentSlice,
         IFetchSlice fetchSlice,
         IBypassSlice bypassSlice,
@@ -33,6 +41,7 @@ public sealed class Pipeline : IPipeline
         IStoreSlice storeSlice)
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
+        _crawlConfig = crawlConfig ?? throw new ArgumentNullException(nameof(crawlConfig));
         _intentSlice = intentSlice ?? throw new ArgumentNullException(nameof(intentSlice));
         _fetchSlice = fetchSlice ?? throw new ArgumentNullException(nameof(fetchSlice));
         _bypassSlice = bypassSlice ?? throw new ArgumentNullException(nameof(bypassSlice));
@@ -142,7 +151,131 @@ public sealed class Pipeline : IPipeline
             }
         }
 
+        // ── BFS link-following ────────────────────────────────────────────────
+        if (_crawlConfig.MaxDepth >= 1 && fetchResult is not null)
+        {
+            var seedHtml = bypassResult?.Html ?? fetchResult.Html;
+            var seedUrl = bypassResult?.ResponseUrl ?? fetchResult.ResponseUrl;
+
+            // All URLs fetched (seed + BFS), in order, for SourceRecord building
+            var fetchedUrls = new List<string> { seedUrl };
+
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { seedUrl };
+            var currentFrontier = ExtractLinks(seedHtml, _crawlConfig.FollowDomains);
+            int totalFetched = 1; // seed already counted
+
+            for (int depth = 1; depth <= _crawlConfig.MaxDepth; depth++)
+            {
+                if (currentFrontier.Count == 0 || totalFetched >= _crawlConfig.MaxTotalUrls)
+                    break;
+
+                var nextFrontier = new List<string>();
+                int depthCount = 0;
+
+                foreach (var url in currentFrontier)
+                {
+                    if (visited.Contains(url))
+                        continue;
+                    if (depthCount >= _crawlConfig.MaxUrlsPerDepth)
+                        break;
+                    if (totalFetched >= _crawlConfig.MaxTotalUrls)
+                        break;
+
+                    visited.Add(url);
+                    depthCount++;
+                    totalFetched++;
+
+                    FetchResult? bfsFetch = null;
+                    try
+                    {
+                        var bfsFetchConfig = new FetchSliceConfig(Url: url, Provider: _config.FetchProvider);
+                        bfsFetch = await _fetchSlice.ExecuteAsync(bfsFetchConfig, cancellationToken);
+                    }
+                    catch
+                    {
+                        // Skip URLs that fail to fetch
+                        continue;
+                    }
+
+                    fetchedUrls.Add(bfsFetch.ResponseUrl);
+
+                    // Run bypass + extract on each BFS page and merge into asset
+                    BypassResult? bfsBypass = null;
+                    try
+                    {
+                        var bfsBypassConfig = new BypassSliceConfig(Provider: _config.BypassProvider);
+                        bfsBypass = await _bypassSlice.ExecuteAsync((bfsBypassConfig, bfsFetch), cancellationToken);
+                    }
+                    catch { /* ignore bypass failure */ }
+
+                    var bfsHtml = bfsBypass?.Html ?? bfsFetch.Html;
+
+                    try
+                    {
+                        var bfsExtract = await _extractSlice.ExecuteAsync(bfsHtml, cancellationToken);
+                        if (bfsExtract?.Data is not null)
+                        {
+                            var root = bfsExtract.Data.RootElement;
+                            // Merge: only fill fields not already populated on the asset
+                            if (string.IsNullOrWhiteSpace(asset.Title) &&
+                                root.TryGetProperty("title", out var t) &&
+                                t.GetString() is { } bfsTitle && !string.IsNullOrWhiteSpace(bfsTitle))
+                                asset = asset with { Title = bfsTitle };
+
+                            if (string.IsNullOrWhiteSpace(asset.Description) &&
+                                root.TryGetProperty("summary", out var s) &&
+                                s.GetString() is { } bfsDesc && !string.IsNullOrWhiteSpace(bfsDesc))
+                                asset = asset with { Description = bfsDesc };
+                        }
+                    }
+                    catch { /* ignore extract failure */ }
+
+                    // Collect links for the next depth level
+                    if (depth < _crawlConfig.MaxDepth)
+                        nextFrontier.AddRange(ExtractLinks(bfsHtml, _crawlConfig.FollowDomains));
+                }
+
+                currentFrontier = nextFrontier;
+            }
+
+            // Build SourceRecord entries for every fetched URL
+            var sources = fetchedUrls
+                .Select(u => new SourceRecord
+                {
+                    Provider = _config.FetchProvider,
+                    SourceUrl = u,
+                    FetchedAt = DateTimeOffset.UtcNow,
+                    AssetId = asset.Id
+                })
+                .ToList();
+
+            asset = asset with { Sources = sources };
+        }
+
         return asset;
+    }
+
+    /// <summary>
+    /// Extracts absolute http(s) links from HTML, filtered by FollowDomains if non-empty.
+    /// </summary>
+    private static List<string> ExtractLinks(string html, string[] followDomains)
+    {
+        var links = new List<string>();
+        foreach (Match match in HrefRegex.Matches(html))
+        {
+            var url = match.Groups[1].Value;
+            if (followDomains.Length > 0)
+            {
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+                    continue;
+                var host = uri.Host;
+                if (!followDomains.Any(d => host.Equals(d, StringComparison.OrdinalIgnoreCase)
+                                         || host.EndsWith("." + d, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+            }
+            links.Add(url);
+        }
+        return links;
     }
 
     private static string BuildSearchUrl(string query)

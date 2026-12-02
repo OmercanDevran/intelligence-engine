@@ -46,7 +46,9 @@ public sealed class PipelineBuilder : IPipelineBuilder
         var enrichSlice = ResolveSlice<IEnrichSlice>(config.EnrichProvider);
         var storeSlice = ResolveSlice<IStoreSlice>(config.StoreProvider);
 
-        return new Pipeline(config, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice);
+        var crawlConfig = config.Crawl ?? new IntelligenceEngine.Core.Config.CrawlConfig();
+
+        return new Pipeline(config, crawlConfig, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice);
     }
 
     /// <summary>
