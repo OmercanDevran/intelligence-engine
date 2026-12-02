@@ -15,6 +15,7 @@ public record Asset
     public DateTimeOffset? PublishedAt { get; init; }
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; init; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? ExpiresAt { get; init; }
 
     /// <summary>Raw provider metadata stored as JSON.</summary>
     public JsonDocument? RawMetadata { get; init; }
