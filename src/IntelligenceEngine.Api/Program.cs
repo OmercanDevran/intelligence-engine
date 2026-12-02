@@ -1,6 +1,106 @@
+using IntelligenceEngine.Api.Endpoints;
+using IntelligenceEngine.Core.Config;
+using IntelligenceEngine.Core.Interfaces;
+using IntelligenceEngine.Pipeline;
+using IntelligenceEngine.Slices.Store;
+using Microsoft.EntityFrameworkCore;
+
 var builder = WebApplication.CreateBuilder(args);
+
+// ── Services ────────────────────────────────────────────────────────────────
+
+// Bind engine config from appsettings.json
+var engineConfig = builder.Configuration
+    .GetSection(EngineConfig.SectionName)
+    .Get<EngineConfig>() ?? new EngineConfig();
+
+// If running in Testing environment, force InMemory store provider
+var isTestingEnv = builder.Environment.EnvironmentName
+    .Equals("Testing", StringComparison.OrdinalIgnoreCase);
+if (isTestingEnv)
+{
+    engineConfig = new EngineConfig
+    {
+        Pipeline = engineConfig.Pipeline,
+        IntentProvider = engineConfig.IntentProvider,
+        FetchProvider = engineConfig.FetchProvider,
+        BypassProvider = engineConfig.BypassProvider,
+        ExtractProvider = engineConfig.ExtractProvider,
+        EnrichProvider = engineConfig.EnrichProvider,
+        StoreProvider = "inmemory",
+        Bypass = engineConfig.Bypass,
+        Download = engineConfig.Download,
+        Store = engineConfig.Store,
+    };
+}
+
+builder.Services.AddSingleton(engineConfig);
+
+// Register pipeline
+builder.Services.AddIntelligencePipeline();
+
+// Override PipelineBuilder as Scoped so it captures the request-scoped IServiceProvider,
+// enabling proper resolution of scoped services (e.g., AssetDbContext) within slices.
+builder.Services.AddScoped<IPipelineBuilder, PipelineBuilder>();
+
+// Register HTTP client for fetch/bypass slices
+builder.Services.AddHttpClient();
+
+// Register EF Core DbContext based on store provider OR environment
+// If ASPNETCORE_ENVIRONMENT is "Testing" use InMemory regardless of config
+var storeProvider = isTestingEnv
+    ? "inmemory"
+    : engineConfig.StoreProvider.ToLowerInvariant();
+
+if (storeProvider == "sqlite")
+{
+    var connStr = engineConfig.Store.ConnectionString.Length > 0
+        ? engineConfig.Store.ConnectionString
+        : "Data Source=intelligence.db";
+    builder.Services.AddDbContext<AssetDbContext>(opts =>
+        opts.UseSqlite(connStr));
+}
+else
+{
+    // InMemory fallback (used in Development and tests)
+    // Use a fixed name so all scopes share the same in-memory database within a process
+    var inMemoryDbName = $"IntelligenceEngine_{Guid.NewGuid()}";
+    builder.Services.AddDbContext<AssetDbContext>(opts =>
+        opts.UseInMemoryDatabase(inMemoryDbName));
+}
+
+// Register IAssetRepository backed by EF
+builder.Services.AddScoped<IAssetRepository, EfAssetRepository>();
+
+// Register IPipeline as scoped (built per-request using DI-resolved config)
+builder.Services.AddScoped<IntelligenceEngine.Pipeline.IPipeline>(sp =>
+{
+    var pipelineBuilder = sp.GetRequiredService<IPipelineBuilder>();
+    var config = sp.GetRequiredService<EngineConfig>();
+    return pipelineBuilder.Build(config);
+});
+
+// OpenAPI / Swagger
+builder.Services.AddOpenApi();
+
+// ── App ──────────────────────────────────────────────────────────────────────
+
 var app = builder.Build();
 
-app.MapGet("/", () => "IntelligenceEngine API");
+// Ensure DB is created (SQLite migration / InMemory)
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AssetDbContext>();
+    db.Database.EnsureCreated();
+}
+
+app.MapOpenApi();
+
+// Map endpoint groups
+app.MapCrawlEndpoints();
+app.MapAssetsEndpoints();
 
 app.Run();
+
+// Make Program class accessible to WebApplicationFactory in tests
+public partial class Program { }
