@@ -1,3 +1,4 @@
+using System.Text.Json;
 using IntelligenceEngine.Core.Config;
 using IntelligenceEngine.Core.Models;
 using IntelligenceEngine.Slices.Bypass;
@@ -94,19 +95,39 @@ public sealed class Pipeline : IPipeline
                     var htmlContent = bypassResult?.Html ?? fetchResult?.Html ?? string.Empty;
                     extractResult = await _extractSlice.ExecuteAsync(htmlContent, cancellationToken);
                     context.Items["extract"] = extractResult;
-                    // Update asset title from extracted data if available
-                    if (extractResult?.Data is not null &&
-                        extractResult.Data.RootElement.TryGetProperty("title", out var titleElem))
+                    // Map all extracted fields into the asset
+                    if (extractResult?.Data is not null)
                     {
-                        asset = asset with { Title = titleElem.GetString() ?? asset.Title };
+                        var root = extractResult.Data.RootElement;
+
+                        if (root.TryGetProperty("title", out var titleElem) && titleElem.GetString() is { } extractedTitle && !string.IsNullOrWhiteSpace(extractedTitle))
+                            asset = asset with { Title = extractedTitle };
+
+                        if (root.TryGetProperty("summary", out var summaryElem) && summaryElem.GetString() is { } summary && !string.IsNullOrWhiteSpace(summary))
+                            asset = asset with { Description = summary };
+
+                        if (root.TryGetProperty("type", out var typeElem) && typeElem.GetString() is { } extractedType && !string.IsNullOrWhiteSpace(extractedType) && string.IsNullOrWhiteSpace(asset.AssetType))
+                            asset = asset with { AssetType = extractedType };
+
+                        // Store the full LLM-extracted JSON as raw metadata
+                        asset = asset with { RawMetadata = extractResult.Data };
                     }
                     break;
 
                 case "enrich":
-                    var enrichResult = await _enrichSlice.ExecuteAsync(asset, cancellationToken);
-                    context.Items["enrich"] = enrichResult;
-                    // Apply enrichment data to the asset
-                    asset = asset with { Enrichments = enrichResult.Data };
+                    // Skip enrich stub if LLM already extracted rich data
+                    if (extractResult?.Data is not null && extractResult.Data.RootElement.TryGetProperty("facts", out var factsCheck) && factsCheck.ValueKind == JsonValueKind.Object)
+                    {
+                        // Use extract data as enrichments too — avoids stub override
+                        asset = asset with { Enrichments = extractResult.Data };
+                        context.Items["enrich"] = "skipped-using-extract";
+                    }
+                    else
+                    {
+                        var enrichResult = await _enrichSlice.ExecuteAsync(asset, cancellationToken);
+                        context.Items["enrich"] = enrichResult;
+                        asset = asset with { Enrichments = enrichResult.Data };
+                    }
                     break;
 
                 case "store":
