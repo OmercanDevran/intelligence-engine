@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using IntelligenceEngine.Core.Interfaces;
 using IntelligenceEngine.Core.Models;
 using IntelligenceEngine.Core.Registry;
@@ -13,6 +14,7 @@ public sealed class InMemoryStoreSlice : IStoreSlice
 {
     private readonly AssetDbContext _db;
 
+    [ActivatorUtilitiesConstructor]
     public InMemoryStoreSlice(AssetDbContext db)
     {
         _db = db;

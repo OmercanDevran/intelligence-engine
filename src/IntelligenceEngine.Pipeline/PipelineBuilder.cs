@@ -39,12 +39,12 @@ public sealed class PipelineBuilder : IPipelineBuilder
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var intentSlice  = ResolveSlice<IIntentSlice>(config.IntentProvider);
-        var fetchSlice   = ResolveSlice<IFetchSlice>(config.FetchProvider);
-        var bypassSlice  = ResolveSlice<IBypassSlice>(config.BypassProvider);
+        var intentSlice = ResolveSlice<IIntentSlice>(config.IntentProvider);
+        var fetchSlice = ResolveSlice<IFetchSlice>(config.FetchProvider);
+        var bypassSlice = ResolveSlice<IBypassSlice>(config.BypassProvider);
         var extractSlice = ResolveSlice<IExtractSlice>(config.ExtractProvider);
-        var enrichSlice  = ResolveSlice<IEnrichSlice>(config.EnrichProvider);
-        var storeSlice   = ResolveSlice<IStoreSlice>(config.StoreProvider);
+        var enrichSlice = ResolveSlice<IEnrichSlice>(config.EnrichProvider);
+        var storeSlice = ResolveSlice<IStoreSlice>(config.StoreProvider);
 
         return new Pipeline(config, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice);
     }

@@ -11,6 +11,8 @@ using IntelligenceEngine.Core.Registry;
 using IntelligenceEngine.Mcp.Tools;
 using IntelligenceEngine.Pipeline;
 using IntelligenceEngine.Slices.Intent;
+using IntelligenceEngine.Slices.Store;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Xunit;
@@ -49,6 +51,11 @@ public class McpToolTests
         var httpClient = new HttpClient(new MockHttpMessageHandler());
         services.AddSingleton<IHttpClientFactory>(new MockHttpClientFactory());
         services.AddSingleton(httpClient);
+
+        // EF Core InMemory database for InMemoryStoreSlice
+        services.AddDbContext<AssetDbContext>(options =>
+            options.UseInMemoryDatabase(Guid.NewGuid().ToString()));
+
         services.AddIntelligencePipeline();
         return services.BuildServiceProvider();
     }
