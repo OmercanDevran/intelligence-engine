@@ -71,8 +71,12 @@ public sealed class Pipeline : IPipeline
                     break;
 
                 case "fetch":
+                    var canonicalQuery = intentResult?.CanonicalQuery ?? query;
+                    var fetchUrl = string.Equals(_config.FetchProvider, "searxng", StringComparison.OrdinalIgnoreCase)
+                        ? canonicalQuery                      // SearXngFetchSlice builds the URL internally
+                        : BuildSearchUrl(canonicalQuery);     // other providers expect a full URL
                     var fetchConfig = new FetchSliceConfig(
-                        Url: BuildSearchUrl(intentResult?.CanonicalQuery ?? query),
+                        Url: fetchUrl,
                         Provider: _config.FetchProvider);
                     fetchResult = await _fetchSlice.ExecuteAsync(fetchConfig, cancellationToken);
                     context.Items["fetch"] = fetchResult;
