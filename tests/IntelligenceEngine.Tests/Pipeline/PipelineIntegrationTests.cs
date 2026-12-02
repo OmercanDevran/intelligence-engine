@@ -265,6 +265,20 @@ public class PipelineIntegrationTests
         Assert.NotNull(registry.Resolve("llm-stub"));
         Assert.NotNull(registry.Resolve("tmdb-stub"));
         Assert.NotNull(registry.Resolve("inmemory"));
+        Assert.NotNull(registry.Resolve("searxng"));
+    }
+
+    [Fact]
+    public void SliceRegistry_ScanAssembly_SearXngProviderIsDiscoverable()
+    {
+        // Arrange
+        var registry = BuildRegistry();
+
+        // Act
+        var sliceType = registry.Resolve("searxng");
+
+        // Assert — the SearXNG fetch slice should be discoverable after ScanAssembly
+        Assert.NotNull(sliceType);
     }
 
     [Fact]
