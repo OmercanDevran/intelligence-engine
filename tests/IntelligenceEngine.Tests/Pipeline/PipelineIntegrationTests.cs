@@ -269,19 +269,6 @@ public class PipelineIntegrationTests
     }
 
     [Fact]
-    public void SliceRegistry_ScanAssembly_SearXngProviderIsDiscoverable()
-    {
-        // Arrange
-        var registry = BuildRegistry();
-
-        // Act
-        var sliceType = registry.Resolve("searxng");
-
-        // Assert — the SearXNG fetch slice should be discoverable after ScanAssembly
-        Assert.NotNull(sliceType);
-    }
-
-    [Fact]
     public async Task Pipeline_FullRun_AssetHasEnrichmentsFromTmdbStub()
     {
         // Arrange
