@@ -26,6 +26,13 @@ public sealed class LlmConfig
     /// </summary>
     public int MaxTokens { get; init; } = 1024;
 
+    /// <summary>
+    /// When <c>false</c> (default), LLM slices must not fabricate or generate data from their
+    /// own knowledge — they may only extract or classify information that is explicitly provided
+    /// in the input content. When <c>true</c>, the LLM is free to generate/infer data as needed.
+    /// </summary>
+    public bool AllowGenerated { get; init; } = false;
+
     /// <summary>Resolves the API key: config value → env var OMNIROUTE_API_KEY.</summary>
     public string ResolveApiKey() =>
         !string.IsNullOrWhiteSpace(ApiKey)

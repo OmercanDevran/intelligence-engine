@@ -27,6 +27,10 @@ public sealed class LlmExtractSlice : IExtractSlice
         // Truncate to avoid huge prompts — LLM only needs the key content
         var truncated = input.Length > 8000 ? input[..8000] + "\n\n[content truncated]" : input;
 
+        var noGenerateInstruction = _config.AllowGenerated
+            ? string.Empty
+            : "\nIMPORTANT: Only extract information that is explicitly present in the provided content. Do NOT generate, invent, or infer any data from your own knowledge.";
+
         var systemPrompt = """
             You are a structured data extractor. Given markdown content about a topic, extract key facts.
             Respond ONLY with a valid JSON object (no markdown fences, no explanation) containing:
@@ -39,7 +43,7 @@ public sealed class LlmExtractSlice : IExtractSlice
               "facts": {"key": "value"},
               "confidence": 0.0 to 1.0
             }
-            """;
+            """ + noGenerateInstruction;
 
         var request = new ChatRequest
         {

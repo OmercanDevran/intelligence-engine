@@ -27,6 +27,10 @@ public sealed class LlmIntentSlice : IIntentSlice
 
     public async Task<IntentResult> ExecuteAsync(string input, CancellationToken cancellationToken = default)
     {
+        var noGenerateInstruction = _config.AllowGenerated
+            ? string.Empty
+            : "\n- Do NOT generate, invent, or infer information beyond what is present in the given query. Classify only what the query explicitly states.";
+
         var systemPrompt = $$"""
             You are a query classifier for a universal knowledge crawler.
             Given a user query, respond ONLY with a JSON object (no markdown, no explanation):
@@ -37,7 +41,7 @@ public sealed class LlmIntentSlice : IIntentSlice
             Rules:
             - assetType must be exactly one of the valid values
             - canonicalQuery must be a cleaned, normalized version of the input (e.g. "The Matrix (1999 film)")
-            - Respond with ONLY the JSON object, nothing else
+            - Respond with ONLY the JSON object, nothing else{{noGenerateInstruction}}
             """;
 
         var request = new ChatRequest
