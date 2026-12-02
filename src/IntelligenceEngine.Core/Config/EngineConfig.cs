@@ -37,4 +37,5 @@ public sealed class EngineConfig
     public LlmConfig Llm { get; init; } = new();
     public SearXngConfig SearXng { get; init; } = new();
     public CrawlConfig Crawl { get; init; } = new();
+    public PlaywrightConfig Playwright { get; init; } = new();
 }

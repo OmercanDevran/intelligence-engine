@@ -34,6 +34,7 @@ if (isTestingEnv)
         Llm = engineConfig.Llm,
         SearXng = engineConfig.SearXng,
         Crawl = engineConfig.Crawl,
+        Playwright = engineConfig.Playwright,
     };
 }
 
@@ -47,6 +48,9 @@ builder.Services.AddSingleton(engineConfig.SearXng);
 
 // Register Crawl config so crawling slices can get it via DI
 builder.Services.AddSingleton(engineConfig.Crawl);
+
+// Register Playwright config so PlaywrightFetchSlice can get it via DI
+builder.Services.AddSingleton(engineConfig.Playwright);
 
 // Register pipeline
 builder.Services.AddIntelligencePipeline();
