@@ -72,7 +72,8 @@ public sealed class DeepSearchSlice : IDeepSearchSlice
             {
                 continue;
             }
-
+            using (doc)
+            {
             if (!doc.RootElement.TryGetProperty("results", out var resultsElem) ||
                 resultsElem.ValueKind != JsonValueKind.Array)
                 continue;
@@ -89,6 +90,7 @@ public sealed class DeepSearchSlice : IDeepSearchSlice
                     // Clone the element so it survives after doc is disposed
                     allResults.Add(result.Clone());
                 }
+            }
             }
         }
 

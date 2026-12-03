@@ -1,3 +1,4 @@
+using IntelligenceEngine.Core.Config;
 using IntelligenceEngine.Core.Registry;
 using Microsoft.Playwright;
 
@@ -9,6 +10,13 @@ namespace IntelligenceEngine.Slices.Fetch;
 [SlicePlugin("playwright", DisplayName = "Playwright JS-Render Fetch")]
 public sealed class PlaywrightFetchSlice : IFetchSlice
 {
+    private readonly PlaywrightConfig _config;
+
+    public PlaywrightFetchSlice(PlaywrightConfig config)
+    {
+        _config = config ?? throw new ArgumentNullException(nameof(config));
+    }
+
     public async Task<FetchResult> ExecuteAsync(
         FetchSliceConfig input,
         CancellationToken cancellationToken = default)
@@ -23,10 +31,10 @@ public sealed class PlaywrightFetchSlice : IFetchSlice
             playwright = await Playwright.CreateAsync();
             browser = await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
             {
-                Headless = true
+                Headless = _config.Headless
             });
             var page = await browser.NewPageAsync();
-            var response = await page.GotoAsync(input.Url);
+            var response = await page.GotoAsync(input.Url, new PageGotoOptions { Timeout = _config.TimeoutMs });
             var html = await page.ContentAsync();
             var finalUrl = page.Url ?? input.Url;
             var statusCode = response?.Status ?? 200;
