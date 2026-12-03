@@ -153,12 +153,25 @@ public sealed class Pipeline : IPipeline
 
                         if (root.TryGetProperty("type", out var typeElem) &&
                             typeElem.GetString() is { } extractedType &&
-                            !string.IsNullOrWhiteSpace(extractedType) &&
-                            (string.IsNullOrWhiteSpace(asset.AssetType) ||
-                             string.Equals(asset.AssetType, "general", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(asset.AssetType, "unknown", StringComparison.OrdinalIgnoreCase)))
+                            !string.IsNullOrWhiteSpace(extractedType))
                         {
-                            asset = asset with { AssetType = extractedType.Trim().ToLowerInvariant() };
+                            var normType = extractedType.Trim().ToLowerInvariant();
+                            if (normType is "xxx" or "nsfw" or "porn" or "erotica")
+                                normType = "adult";
+
+                            if (normType == "adult" ||
+                                string.IsNullOrWhiteSpace(asset.AssetType) ||
+                                string.Equals(asset.AssetType, "general", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(asset.AssetType, "unknown", StringComparison.OrdinalIgnoreCase))
+                            {
+                                asset = asset with { AssetType = normType };
+                            }
+                        }
+
+                        if (root.TryGetProperty("isAdult", out var isAdultElem) &&
+                            isAdultElem.ValueKind == JsonValueKind.True)
+                        {
+                            asset = asset with { AssetType = "adult" };
                         }
 
                         // Store the full LLM-extracted JSON as raw metadata
@@ -173,6 +186,12 @@ public sealed class Pipeline : IPipeline
                             Media = media.Count > 0 ? media : asset.Media,
                             Links = links.Count > 0 ? links : asset.Links
                         };
+                    }
+
+                    if (string.IsNullOrWhiteSpace(asset.Description) &&
+                        TryGetFirstSearchSnippet(rawContent, out var fallbackSnippet))
+                    {
+                        asset = asset with { Description = fallbackSnippet };
                     }
                     break;
 
@@ -526,6 +545,34 @@ public sealed class Pipeline : IPipeline
         Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) &&
         (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
          uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase));
+
+    private static bool TryGetFirstSearchSnippet(string rawContent, out string snippet)
+    {
+        snippet = string.Empty;
+        var trimmed = rawContent.TrimStart();
+        if (!trimmed.StartsWith('{'))
+            return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(trimmed);
+            if (!doc.RootElement.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+                return false;
+
+            foreach (var item in results.EnumerateArray())
+            {
+                var content = GetStringProp(item, "content");
+                if (!string.IsNullOrWhiteSpace(content))
+                {
+                    snippet = content.Trim();
+                    return true;
+                }
+            }
+        }
+        catch (JsonException) { }
+
+        return false;
+    }
 
     /// <summary>
     /// Returns true if the input looks like raw HTML (starts with '&lt;' or contains '&lt;html').

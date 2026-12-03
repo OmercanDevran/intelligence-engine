@@ -8,7 +8,7 @@ namespace IntelligenceEngine.Api.Endpoints;
 /// <summary>
 /// Request payload for POST /crawl.
 /// </summary>
-public sealed record CrawlRequest(string Query, object? Config = null);
+public sealed record CrawlRequest(string Query, object? Config = null, bool? Nsfw = null);
 
 /// <summary>
 /// Minimal API endpoints for the /crawl route.
@@ -27,6 +27,13 @@ public static class CrawlEndpoint
                 return Results.BadRequest(new { error = "query is required" });
 
             var asset = await pipeline.RunAsync(request.Query, ct);
+
+            if (request.Nsfw == true ||
+                string.Equals(asset.AssetType, "xxx", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(asset.AssetType, "nsfw", StringComparison.OrdinalIgnoreCase))
+            {
+                asset = asset with { AssetType = "adult" };
+            }
 
             // Ensure the asset is persisted via the DI-registered repository so that
             // subsequent GET /assets/{id} requests can find it regardless of which

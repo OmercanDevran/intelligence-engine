@@ -266,4 +266,44 @@ public sealed class CrawlerRegressionTests
             Assert.False(streamProp.GetBoolean());
         });
     }
+
+    [Fact]
+    public async Task SearXngFetchSlice_IncludesSafeSearchParam_WhenConfigured_AndCrawlNsfwSetsAdultAssetType()
+    {
+        string? capturedSearchUrl = null;
+        var searxHandler = new CapturingHttpHandler((req, _) =>
+        {
+            capturedSearchUrl = req.RequestUri!.ToString();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"results\":[]}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var http = new HttpClient(searxHandler);
+        var slice = new SearXngFetchSlice(http, new SearXngConfig
+        {
+            BaseUrl = "http://searxng.local",
+            Format = "json",
+            Categories = "general",
+            Language = "auto",
+            SafeSearch = 0
+        });
+        await slice.ExecuteAsync(new FetchSliceConfig("adult studio scene"));
+        Assert.NotNull(capturedSearchUrl);
+        Assert.Contains("safesearch=0", capturedSearchUrl);
+
+        await using var factory = new ApiTestFactory();
+        using var apiClient = factory.CreateClient();
+        var crawlRes = await apiClient.PostAsJsonAsync("/crawl", new { query = "Studio Archive Entry", nsfw = true });
+        Assert.Equal(HttpStatusCode.OK, crawlRes.StatusCode);
+
+        var asset = await crawlRes.Content.ReadFromJsonAsync<Asset>();
+        Assert.NotNull(asset);
+        Assert.Equal("adult", asset.AssetType);
+
+        var adultList = await apiClient.GetFromJsonAsync<List<Asset>>("/assets?type=adult");
+        Assert.NotNull(adultList);
+        Assert.Contains(adultList, a => a.Id == asset.Id && a.AssetType == "adult");
+    }
 }

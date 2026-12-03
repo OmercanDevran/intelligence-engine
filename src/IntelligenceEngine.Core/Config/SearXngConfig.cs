@@ -16,4 +16,7 @@ public sealed class SearXngConfig
 
     /// <summary>Search language code (e.g. "auto", "en", "de").</summary>
     public string Language { get; init; } = "auto";
+
+    /// <summary>Optional SearXNG safe search level (0 = none, 1 = moderate, 2 = strict).</summary>
+    public int? SafeSearch { get; init; }
 }

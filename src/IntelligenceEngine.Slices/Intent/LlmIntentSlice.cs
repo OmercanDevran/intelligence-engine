@@ -13,7 +13,7 @@ namespace IntelligenceEngine.Slices.Intent;
 public sealed class LlmIntentSlice : IIntentSlice
 {
     private static readonly string[] KnownTypes =
-        ["movie", "series", "music", "book", "news", "finance", "person", "place", "general"];
+        ["movie", "series", "music", "book", "news", "finance", "person", "place", "adult", "general"];
 
     private readonly HttpClient _http;
     private readonly LlmConfig _config;
@@ -39,6 +39,7 @@ public sealed class LlmIntentSlice : IIntentSlice
 
             Rules:
             - assetType must be exactly one of the valid values
+            - Use "adult" ONLY for NSFW / adult / XXX studios, scenes, or adult performer queries
             - canonicalQuery must be a cleaned, normalized version of the input (e.g. "The Matrix (1999 film)")
             - Respond with ONLY the JSON object, nothing else{{noGenerateInstruction}}
             """;
@@ -56,8 +57,11 @@ public sealed class LlmIntentSlice : IIntentSlice
         try
         {
             using var doc = JsonDocument.Parse(content);
-            var assetType = doc.RootElement.GetProperty("assetType").GetString() ?? "general";
+            var assetType = (doc.RootElement.GetProperty("assetType").GetString() ?? "general").Trim().ToLowerInvariant();
             var canonical = doc.RootElement.GetProperty("canonicalQuery").GetString() ?? input;
+
+            if (assetType is "xxx" or "nsfw" or "porn" or "erotica")
+                assetType = "adult";
 
             if (!KnownTypes.Contains(assetType))
                 assetType = "general";

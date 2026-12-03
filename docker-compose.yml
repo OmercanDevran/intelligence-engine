@@ -27,6 +27,7 @@ services:
       - IntelligenceEngine__SearXng__Format=json
       - IntelligenceEngine__SearXng__Categories=general
       - IntelligenceEngine__SearXng__Language=auto
+      - IntelligenceEngine__SearXng__SafeSearch=${IE_SEARXNG_SAFESEARCH:-0}
       - IntelligenceEngine__Llm__BaseUrl=${IE_LLM_BASE_URL:-http://host.docker.internal:20128/v1}
       - IntelligenceEngine__Llm__ApiKey=${IE_LLM_API_KEY:-}
       - IntelligenceEngine__Llm__Model=${IE_LLM_MODEL:-antigravity/gemini-4-hydrogen-sonar}
