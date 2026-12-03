@@ -39,8 +39,15 @@ public sealed class PipelineBuilder : IPipelineBuilder
     {
         ArgumentNullException.ThrowIfNull(config);
 
+        // When FetchProvider is "deep-search" or "deep-think", use a standard fetch slice (searxng) for the
+        // normal pipeline path; DeepSearchSlice/DeepThinkSlice are wired separately and invoked from the fetch stage.
+        var fetchProvider = string.Equals(config.FetchProvider, "deep-search", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(config.FetchProvider, "deep-think", StringComparison.OrdinalIgnoreCase)
+            ? "searxng"
+            : config.FetchProvider;
+
         var intentSlice = ResolveSlice<IIntentSlice>(config.IntentProvider);
-        var fetchSlice = ResolveSlice<IFetchSlice>(config.FetchProvider);
+        var fetchSlice = ResolveSlice<IFetchSlice>(fetchProvider);
         var bypassSlice = ResolveSlice<IBypassSlice>(config.BypassProvider);
         var extractSlice = ResolveSlice<IExtractSlice>(config.ExtractProvider);
         var enrichSlice = ResolveSlice<IEnrichSlice>(config.EnrichProvider);
@@ -48,7 +55,25 @@ public sealed class PipelineBuilder : IPipelineBuilder
 
         var crawlConfig = config.Crawl ?? new IntelligenceEngine.Core.Config.CrawlConfig();
 
-        return new Pipeline(config, crawlConfig, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice);
+        // Resolve IDeepSearchSlice when deep-search mode is active
+        IDeepSearchSlice? deepSearchSlice = null;
+        var isDeepSearch = string.Equals(config.FetchProvider, "deep-search", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(config.SearchMode.Mode, "deep-search", StringComparison.OrdinalIgnoreCase);
+        if (isDeepSearch)
+        {
+            deepSearchSlice = ActivatorUtilities.CreateInstance<DeepSearchSlice>(_serviceProvider);
+        }
+
+        // Resolve IDeepThinkSlice when deep-think mode is active
+        IDeepThinkSlice? deepThinkSlice = null;
+        var isDeepThink = string.Equals(config.FetchProvider, "deep-think", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(config.SearchMode.Mode, "deep-think", StringComparison.OrdinalIgnoreCase);
+        if (isDeepThink)
+        {
+            deepThinkSlice = ActivatorUtilities.CreateInstance<DeepThinkSlice>(_serviceProvider);
+        }
+
+        return new Pipeline(config, crawlConfig, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice, deepSearchSlice, deepThinkSlice);
     }
 
     /// <summary>
