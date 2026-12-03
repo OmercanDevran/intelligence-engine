@@ -25,6 +25,7 @@ public sealed class Pipeline : IPipeline
     private readonly IEnrichSlice _enrichSlice;
     private readonly IStoreSlice _storeSlice;
     private readonly IDeepSearchSlice? _deepSearchSlice;
+    private readonly IDeepThinkSlice? _deepThinkSlice;
 
     // Regex to extract absolute http(s) hrefs from HTML
     private static readonly Regex HrefRegex = new(
@@ -40,7 +41,8 @@ public sealed class Pipeline : IPipeline
         IExtractSlice extractSlice,
         IEnrichSlice enrichSlice,
         IStoreSlice storeSlice,
-        IDeepSearchSlice? deepSearchSlice = null)
+        IDeepSearchSlice? deepSearchSlice = null,
+        IDeepThinkSlice? deepThinkSlice = null)
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _crawlConfig = crawlConfig ?? throw new ArgumentNullException(nameof(crawlConfig));
@@ -51,6 +53,7 @@ public sealed class Pipeline : IPipeline
         _enrichSlice = enrichSlice ?? throw new ArgumentNullException(nameof(enrichSlice));
         _storeSlice = storeSlice ?? throw new ArgumentNullException(nameof(storeSlice));
         _deepSearchSlice = deepSearchSlice;
+        _deepThinkSlice = deepThinkSlice;
     }
 
     /// <inheritdoc />
@@ -87,8 +90,14 @@ public sealed class Pipeline : IPipeline
                     var canonicalQuery = intentResult?.CanonicalQuery ?? query;
                     var isDeepSearch = string.Equals(_config.FetchProvider, "deep-search", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(_config.SearchMode.Mode, "deep-search", StringComparison.OrdinalIgnoreCase);
+                    var isDeepThink = string.Equals(_config.FetchProvider, "deep-think", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(_config.SearchMode.Mode, "deep-think", StringComparison.OrdinalIgnoreCase);
 
-                    if (isDeepSearch && _deepSearchSlice is not null)
+                    if (isDeepThink && _deepThinkSlice is not null)
+                    {
+                        fetchResult = await _deepThinkSlice.ExecuteAsync(canonicalQuery, cancellationToken);
+                    }
+                    else if (isDeepSearch && _deepSearchSlice is not null)
                     {
                         fetchResult = await _deepSearchSlice.ExecuteAsync(canonicalQuery, cancellationToken);
                     }
