@@ -22,6 +22,9 @@ public sealed class EngineConfig
     /// <summary>Provider name for the bypass slice (e.g. "none", "flaresolverr").</summary>
     public string BypassProvider { get; init; } = "none";
 
+    /// <summary>Provider name for the captcha solver (e.g. "none", "2captcha", "anticaptcha").</summary>
+    public string CaptchaProvider { get; init; } = "none";
+
     /// <summary>Provider name for the extract slice (e.g. "llm-stub", "html-to-markdown").</summary>
     public string ExtractProvider { get; init; } = "llm-stub";
 
@@ -41,4 +44,5 @@ public sealed class EngineConfig
     public PlaywrightConfig Playwright { get; init; } = new();
     public SearchModeConfig SearchMode { get; init; } = new();
     public DeepThinkConfig DeepThink { get; init; } = new();
+    public CaptchaConfig Captcha { get; init; } = new();
 }
