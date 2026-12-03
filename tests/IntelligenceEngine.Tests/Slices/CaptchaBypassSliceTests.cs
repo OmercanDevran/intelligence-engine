@@ -60,7 +60,8 @@ public class CaptchaBypassSliceTests
         var httpClient = new HttpClient(handler);
         var factory = new MockHttpClientFactory(httpClient);
 
-        var slice = new CaptchaBypassSlice(factory);
+        var captchaConfig = new CaptchaConfig();
+        var slice = new CaptchaBypassSlice(factory, captchaConfig);
         var config = new BypassSliceConfig(Provider: "captcha", EndpointUrl: "http://localhost:9000/solve");
 
         // Act
@@ -88,7 +89,8 @@ public class CaptchaBypassSliceTests
         var httpClient = new HttpClient(handler);
         var factory = new MockHttpClientFactory(httpClient);
 
-        var slice = new CaptchaBypassSlice(factory);
+        var captchaConfig = new CaptchaConfig();
+        var slice = new CaptchaBypassSlice(factory, captchaConfig);
         var config = new BypassSliceConfig(Provider: "captcha", EndpointUrl: null);
 
         // Act & Assert
@@ -113,7 +115,8 @@ public class CaptchaBypassSliceTests
         var httpClient = new HttpClient(handler);
         var factory = new MockHttpClientFactory(httpClient);
 
-        var slice = new CaptchaBypassSlice(factory);
+        var captchaConfig = new CaptchaConfig { ApiKey = "test-api-key", TimeoutMs = 30000 };
+        var slice = new CaptchaBypassSlice(factory, captchaConfig);
 
         var fetchResult = new FetchResult(
             Html: "<html><body>Please solve the captcha to continue.</body></html>",
@@ -151,7 +154,8 @@ public class CaptchaBypassSliceTests
         var httpClient = new HttpClient(handler);
         var factory = new MockHttpClientFactory(httpClient);
 
-        var slice = new CaptchaBypassSlice(factory);
+        var captchaConfig = new CaptchaConfig();
+        var slice = new CaptchaBypassSlice(factory, captchaConfig);
 
         var fetchResult = new FetchResult(
             Html: "<html><body><div class=\"cf-challenge\">Checking your browser…</div></body></html>",
@@ -167,6 +171,33 @@ public class CaptchaBypassSliceTests
         Assert.NotNull(handler.LastRequest);
         Assert.Equal(HttpMethod.Post, handler.LastRequest!.Method);
         Assert.Equal(200, result.StatusCode);
+    }
+
+    [Fact]
+    public async Task CaptchaBypassSlice_SolverReturnsNonSuccessStatus_ThrowsHttpRequestException()
+    {
+        // Arrange
+        const string endpointUrl = "http://localhost:9000/solve";
+
+        var responseMessage = new HttpResponseMessage(HttpStatusCode.BadRequest);
+
+        var handler = new MockHttpMessageHandler(responseMessage);
+        var httpClient = new HttpClient(handler);
+        var factory = new MockHttpClientFactory(httpClient);
+
+        var captchaConfig = new CaptchaConfig { ApiKey = "test-api-key" };
+        var slice = new CaptchaBypassSlice(factory, captchaConfig);
+
+        var fetchResult = new FetchResult(
+            Html: "<html><body>Please solve the captcha to continue.</body></html>",
+            ResponseUrl: "https://example.com/protected",
+            StatusCode: 403);
+
+        var config = new BypassSliceConfig(Provider: "captcha", EndpointUrl: endpointUrl);
+
+        // Act & Assert — EnsureSuccessStatusCode throws HttpRequestException on non-2xx
+        await Assert.ThrowsAsync<HttpRequestException>(
+            () => slice.ExecuteAsync((config, fetchResult)));
     }
 
     // ── CaptchaConfig default values ─────────────────────────────────────────
