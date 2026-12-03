@@ -18,6 +18,7 @@ public sealed class Pipeline : IPipeline
 {
     private readonly EngineConfig _config;
     private readonly CrawlConfig _crawlConfig;
+    private readonly FetchConfig _fetchConfig;
     private readonly IIntentSlice _intentSlice;
     private readonly IFetchSlice _fetchSlice;
     private readonly IBypassSlice _bypassSlice;
@@ -27,6 +28,14 @@ public sealed class Pipeline : IPipeline
     private readonly IDeepSearchSlice? _deepSearchSlice;
     private readonly IDeepThinkSlice? _deepThinkSlice;
 
+    private static readonly Random _rng = new();
+
+    // Per-domain last-fetch timestamps for rate limiting
+    private readonly Dictionary<string, DateTimeOffset> _lastFetchByDomain = new(StringComparer.OrdinalIgnoreCase);
+
+    // Reusable HTML→Markdown converter (avoids allocating a new instance per BFS page)
+    private static readonly HtmlToMarkdownExtractSlice _htmlToMarkdown = new();
+
     // Regex to extract absolute http(s) hrefs from HTML
     private static readonly Regex HrefRegex = new(
         @"href\s*=\s*[""'](https?://[^""'>\s]+)[""']",
@@ -35,6 +44,7 @@ public sealed class Pipeline : IPipeline
     public Pipeline(
         EngineConfig config,
         CrawlConfig crawlConfig,
+        FetchConfig fetchConfig,
         IIntentSlice intentSlice,
         IFetchSlice fetchSlice,
         IBypassSlice bypassSlice,
@@ -46,6 +56,7 @@ public sealed class Pipeline : IPipeline
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _crawlConfig = crawlConfig ?? throw new ArgumentNullException(nameof(crawlConfig));
+        _fetchConfig = fetchConfig ?? throw new ArgumentNullException(nameof(fetchConfig));
         _intentSlice = intentSlice ?? throw new ArgumentNullException(nameof(intentSlice));
         _fetchSlice = fetchSlice ?? throw new ArgumentNullException(nameof(fetchSlice));
         _bypassSlice = bypassSlice ?? throw new ArgumentNullException(nameof(bypassSlice));
@@ -123,7 +134,10 @@ public sealed class Pipeline : IPipeline
                     break;
 
                 case "extract":
-                    var htmlContent = bypassResult?.Html ?? fetchResult?.Html ?? string.Empty;
+                    var rawContent = bypassResult?.Html ?? fetchResult?.Html ?? string.Empty;
+                    var htmlContent = IsHtml(rawContent)
+                        ? (await _htmlToMarkdown.ExecuteAsync(rawContent, cancellationToken)).Markdown
+                        : rawContent;
                     extractResult = await _extractSlice.ExecuteAsync(htmlContent, cancellationToken);
                     context.Items["extract"] = extractResult;
                     // Map all extracted fields into the asset
@@ -177,13 +191,15 @@ public sealed class Pipeline : IPipeline
         if (_crawlConfig.MaxDepth >= 1 && fetchResult is not null)
         {
             var seedHtml = bypassResult?.Html ?? fetchResult.Html;
-            var seedUrl = bypassResult?.ResponseUrl ?? fetchResult.ResponseUrl;
+            var seedUrl = UrlNormalizer.Normalize(bypassResult?.ResponseUrl ?? fetchResult.ResponseUrl);
 
             // All URLs fetched (seed + BFS), in order, for SourceRecord building
             var fetchedUrls = new List<string> { seedUrl };
 
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { seedUrl };
-            var currentFrontier = ExtractLinks(seedHtml, _crawlConfig.FollowDomains);
+            var currentFrontier = ExtractLinks(seedHtml, _crawlConfig.FollowDomains)
+                .Select(UrlNormalizer.Normalize)
+                .ToList();
             int totalFetched = 1; // seed already counted
 
             for (int depth = 1; depth <= _crawlConfig.MaxDepth; depth++)
@@ -207,6 +223,30 @@ public sealed class Pipeline : IPipeline
                     depthCount++;
                     totalFetched++;
 
+                    // Jittered delay between BFS fetch requests
+                    if (_fetchConfig.MaxDelayMs > 0)
+                    {
+                        var min = Math.Max(0, _fetchConfig.MinDelayMs);
+                        var max = Math.Max(min, _fetchConfig.MaxDelayMs);
+                        var delayMs = _rng.Next(min, max + 1);
+                        if (delayMs > 0)
+                            await Task.Delay(delayMs, cancellationToken);
+                    }
+
+                    // Per-domain rate limiting
+                    if (_fetchConfig.PerDomainRateLimitMs > 0 && Uri.TryCreate(url, UriKind.Absolute, out var uriForDomain))
+                    {
+                        var host = uriForDomain.Host;
+                        if (_lastFetchByDomain.TryGetValue(host, out var lastFetch))
+                        {
+                            var elapsed = DateTimeOffset.UtcNow - lastFetch;
+                            var wait = TimeSpan.FromMilliseconds(_fetchConfig.PerDomainRateLimitMs) - elapsed;
+                            if (wait > TimeSpan.Zero)
+                                await Task.Delay(wait, cancellationToken);
+                        }
+                        _lastFetchByDomain[host] = DateTimeOffset.UtcNow;
+                    }
+
                     FetchResult? bfsFetch = null;
                     try
                     {
@@ -219,7 +259,7 @@ public sealed class Pipeline : IPipeline
                         continue;
                     }
 
-                    fetchedUrls.Add(bfsFetch.ResponseUrl);
+                    fetchedUrls.Add(UrlNormalizer.Normalize(bfsFetch.ResponseUrl));
 
                     // Run bypass + extract on each BFS page and merge into asset
                     BypassResult? bfsBypass = null;
@@ -231,10 +271,13 @@ public sealed class Pipeline : IPipeline
                     catch { /* ignore bypass failure */ }
 
                     var bfsHtml = bfsBypass?.Html ?? bfsFetch.Html;
+                    var bfsContent = IsHtml(bfsHtml)
+                        ? (await _htmlToMarkdown.ExecuteAsync(bfsHtml, cancellationToken)).Markdown
+                        : bfsHtml;
 
                     try
                     {
-                        var bfsExtract = await _extractSlice.ExecuteAsync(bfsHtml, cancellationToken);
+                        var bfsExtract = await _extractSlice.ExecuteAsync(bfsContent, cancellationToken);
                         if (bfsExtract?.Data is not null)
                         {
                             var root = bfsExtract.Data.RootElement;
@@ -254,7 +297,7 @@ public sealed class Pipeline : IPipeline
 
                     // Collect links for the next depth level
                     if (depth < _crawlConfig.MaxDepth)
-                        nextFrontier.AddRange(ExtractLinks(bfsHtml, _crawlConfig.FollowDomains));
+                        nextFrontier.AddRange(ExtractLinks(bfsHtml, _crawlConfig.FollowDomains).Select(UrlNormalizer.Normalize));
                 }
 
                 currentFrontier = nextFrontier;
@@ -275,6 +318,17 @@ public sealed class Pipeline : IPipeline
         }
 
         return asset;
+    }
+
+    /// <summary>
+    /// Returns true if the input looks like raw HTML (starts with '&lt;' or contains '&lt;html').
+    /// </summary>
+    private static bool IsHtml(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            return false;
+        var trimmed = input.TrimStart();
+        return trimmed.StartsWith('<') || trimmed.Contains("<html", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

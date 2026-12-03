@@ -54,6 +54,7 @@ public sealed class PipelineBuilder : IPipelineBuilder
         var storeSlice = ResolveSlice<IStoreSlice>(config.StoreProvider);
 
         var crawlConfig = config.Crawl ?? new IntelligenceEngine.Core.Config.CrawlConfig();
+        var fetchConfig = config.Fetch ?? new IntelligenceEngine.Core.Config.FetchConfig();
 
         // Resolve IDeepSearchSlice when deep-search mode is active
         IDeepSearchSlice? deepSearchSlice = null;
@@ -73,7 +74,7 @@ public sealed class PipelineBuilder : IPipelineBuilder
             deepThinkSlice = ActivatorUtilities.CreateInstance<DeepThinkSlice>(_serviceProvider);
         }
 
-        return new Pipeline(config, crawlConfig, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice, deepSearchSlice, deepThinkSlice);
+        return new Pipeline(config, crawlConfig, fetchConfig, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice, deepSearchSlice, deepThinkSlice);
     }
 
     /// <summary>
