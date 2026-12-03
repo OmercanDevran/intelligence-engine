@@ -47,8 +47,9 @@ public sealed class PipelineBuilder : IPipelineBuilder
         var storeSlice = ResolveSlice<IStoreSlice>(config.StoreProvider);
 
         var crawlConfig = config.Crawl ?? new IntelligenceEngine.Core.Config.CrawlConfig();
+        var fetchConfig = config.Fetch ?? new IntelligenceEngine.Core.Config.FetchConfig();
 
-        return new Pipeline(config, crawlConfig, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice);
+        return new Pipeline(config, crawlConfig, fetchConfig, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice);
     }
 
     /// <summary>

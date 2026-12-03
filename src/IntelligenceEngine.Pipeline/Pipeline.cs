@@ -18,12 +18,14 @@ public sealed class Pipeline : IPipeline
 {
     private readonly EngineConfig _config;
     private readonly CrawlConfig _crawlConfig;
+    private readonly FetchConfig _fetchConfig;
     private readonly IIntentSlice _intentSlice;
     private readonly IFetchSlice _fetchSlice;
     private readonly IBypassSlice _bypassSlice;
     private readonly IExtractSlice _extractSlice;
     private readonly IEnrichSlice _enrichSlice;
     private readonly IStoreSlice _storeSlice;
+    private static readonly Random _rng = new();
 
     // Regex to extract absolute http(s) hrefs from HTML
     private static readonly Regex HrefRegex = new(
@@ -33,6 +35,7 @@ public sealed class Pipeline : IPipeline
     public Pipeline(
         EngineConfig config,
         CrawlConfig crawlConfig,
+        FetchConfig fetchConfig,
         IIntentSlice intentSlice,
         IFetchSlice fetchSlice,
         IBypassSlice bypassSlice,
@@ -42,6 +45,7 @@ public sealed class Pipeline : IPipeline
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _crawlConfig = crawlConfig ?? throw new ArgumentNullException(nameof(crawlConfig));
+        _fetchConfig = fetchConfig ?? throw new ArgumentNullException(nameof(fetchConfig));
         _intentSlice = intentSlice ?? throw new ArgumentNullException(nameof(intentSlice));
         _fetchSlice = fetchSlice ?? throw new ArgumentNullException(nameof(fetchSlice));
         _bypassSlice = bypassSlice ?? throw new ArgumentNullException(nameof(bypassSlice));
@@ -184,6 +188,16 @@ public sealed class Pipeline : IPipeline
                     visited.Add(url);
                     depthCount++;
                     totalFetched++;
+
+                    // Jittered delay between BFS fetch requests
+                    if (_fetchConfig.MaxDelayMs > 0)
+                    {
+                        var min = Math.Max(0, _fetchConfig.MinDelayMs);
+                        var max = Math.Max(min, _fetchConfig.MaxDelayMs);
+                        var delayMs = _rng.Next(min, max + 1);
+                        if (delayMs > 0)
+                            await Task.Delay(delayMs, cancellationToken);
+                    }
 
                     FetchResult? bfsFetch = null;
                     try
