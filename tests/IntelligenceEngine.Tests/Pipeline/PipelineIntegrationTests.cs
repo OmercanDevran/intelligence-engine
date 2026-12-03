@@ -262,6 +262,7 @@ public class PipelineIntegrationTests
         Assert.NotNull(registry.Resolve("http-direct"));
         Assert.NotNull(registry.Resolve("none"));
         Assert.NotNull(registry.Resolve("flaresolverr"));
+        Assert.NotNull(registry.Resolve("captcha"));
         Assert.NotNull(registry.Resolve("llm-stub"));
         Assert.NotNull(registry.Resolve("tmdb-stub"));
         Assert.NotNull(registry.Resolve("inmemory"));
