@@ -30,7 +30,7 @@ services:
       - IntelligenceEngine__Llm__BaseUrl=${IE_LLM_BASE_URL:-http://host.docker.internal:20128/v1}
       - IntelligenceEngine__Llm__ApiKey=${IE_LLM_API_KEY:-}
       - IntelligenceEngine__Llm__Model=${IE_LLM_MODEL:-antigravity/gemini-4-hydrogen-sonar}
-      - IntelligenceEngine__Llm__MaxTokens=${IE_LLM_MAX_TOKENS:-1200}
+      - IntelligenceEngine__Llm__MaxTokens=${IE_LLM_MAX_TOKENS:-2048}
       - IntelligenceEngine__Llm__AllowGenerated=${IE_LLM_ALLOW_GENERATED:-false}
     volumes:
       - intelligence_data:/data

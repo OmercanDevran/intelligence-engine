@@ -48,7 +48,7 @@ public sealed class LlmIntentSlice : IIntentSlice
             _config,
             systemPrompt,
             input,
-            maxTokens: 150,
+            maxTokens: Math.Max(512, Math.Min(_config.MaxTokens, 1024)),
             cancellationToken);
 
         content = OpenAiChatClient.StripJsonEnvelope(content);
