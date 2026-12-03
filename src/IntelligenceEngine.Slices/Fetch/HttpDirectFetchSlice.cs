@@ -27,7 +27,8 @@ public sealed class HttpDirectFetchSlice : IFetchSlice
         ArgumentNullException.ThrowIfNull(input);
         ArgumentException.ThrowIfNullOrWhiteSpace(input.Url);
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, input.Url);
+        var normalizedUrl = UrlNormalizer.Normalize(input.Url);
+        using var request = new HttpRequestMessage(HttpMethod.Get, normalizedUrl);
 
         // Rotate User-Agent if list is non-empty
         if (_fetchConfig.UserAgents is { Length: > 0 } uas)
@@ -40,7 +41,7 @@ public sealed class HttpDirectFetchSlice : IFetchSlice
         using var response = await _httpClient.SendAsync(request, cancellationToken);
 
         var html = await response.Content.ReadAsStringAsync(cancellationToken);
-        var responseUrl = response.RequestMessage?.RequestUri?.ToString() ?? input.Url;
+        var responseUrl = UrlNormalizer.Normalize(response.RequestMessage?.RequestUri?.ToString() ?? input.Url);
         var statusCode = (int)response.StatusCode;
 
         return new FetchResult(html, responseUrl, statusCode);

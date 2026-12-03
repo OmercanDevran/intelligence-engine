@@ -105,7 +105,10 @@ public sealed class Pipeline : IPipeline
                     break;
 
                 case "extract":
-                    var htmlContent = bypassResult?.Html ?? fetchResult?.Html ?? string.Empty;
+                    var rawContent = bypassResult?.Html ?? fetchResult?.Html ?? string.Empty;
+                    var htmlContent = IsHtml(rawContent)
+                        ? (await new IntelligenceEngine.Slices.Extract.HtmlToMarkdownExtractSlice().ExecuteAsync(rawContent, cancellationToken)).Markdown
+                        : rawContent;
                     extractResult = await _extractSlice.ExecuteAsync(htmlContent, cancellationToken);
                     context.Items["extract"] = extractResult;
                     // Map all extracted fields into the asset
@@ -159,13 +162,15 @@ public sealed class Pipeline : IPipeline
         if (_crawlConfig.MaxDepth >= 1 && fetchResult is not null)
         {
             var seedHtml = bypassResult?.Html ?? fetchResult.Html;
-            var seedUrl = bypassResult?.ResponseUrl ?? fetchResult.ResponseUrl;
+            var seedUrl = UrlNormalizer.Normalize(bypassResult?.ResponseUrl ?? fetchResult.ResponseUrl);
 
             // All URLs fetched (seed + BFS), in order, for SourceRecord building
             var fetchedUrls = new List<string> { seedUrl };
 
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { seedUrl };
-            var currentFrontier = ExtractLinks(seedHtml, _crawlConfig.FollowDomains);
+            var currentFrontier = ExtractLinks(seedHtml, _crawlConfig.FollowDomains)
+                .Select(UrlNormalizer.Normalize)
+                .ToList();
             int totalFetched = 1; // seed already counted
 
             for (int depth = 1; depth <= _crawlConfig.MaxDepth; depth++)
@@ -211,7 +216,7 @@ public sealed class Pipeline : IPipeline
                         continue;
                     }
 
-                    fetchedUrls.Add(bfsFetch.ResponseUrl);
+                    fetchedUrls.Add(UrlNormalizer.Normalize(bfsFetch.ResponseUrl));
 
                     // Run bypass + extract on each BFS page and merge into asset
                     BypassResult? bfsBypass = null;
@@ -223,10 +228,13 @@ public sealed class Pipeline : IPipeline
                     catch { /* ignore bypass failure */ }
 
                     var bfsHtml = bfsBypass?.Html ?? bfsFetch.Html;
+                    var bfsContent = IsHtml(bfsHtml)
+                        ? (await new IntelligenceEngine.Slices.Extract.HtmlToMarkdownExtractSlice().ExecuteAsync(bfsHtml, cancellationToken)).Markdown
+                        : bfsHtml;
 
                     try
                     {
-                        var bfsExtract = await _extractSlice.ExecuteAsync(bfsHtml, cancellationToken);
+                        var bfsExtract = await _extractSlice.ExecuteAsync(bfsContent, cancellationToken);
                         if (bfsExtract?.Data is not null)
                         {
                             var root = bfsExtract.Data.RootElement;
@@ -246,7 +254,7 @@ public sealed class Pipeline : IPipeline
 
                     // Collect links for the next depth level
                     if (depth < _crawlConfig.MaxDepth)
-                        nextFrontier.AddRange(ExtractLinks(bfsHtml, _crawlConfig.FollowDomains));
+                        nextFrontier.AddRange(ExtractLinks(bfsHtml, _crawlConfig.FollowDomains).Select(UrlNormalizer.Normalize));
                 }
 
                 currentFrontier = nextFrontier;
@@ -267,6 +275,17 @@ public sealed class Pipeline : IPipeline
         }
 
         return asset;
+    }
+
+    /// <summary>
+    /// Returns true if the input looks like raw HTML (starts with '&lt;' or contains '&lt;html').
+    /// </summary>
+    private static bool IsHtml(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            return false;
+        var trimmed = input.TrimStart();
+        return trimmed.StartsWith('<') || trimmed.Contains("<html", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

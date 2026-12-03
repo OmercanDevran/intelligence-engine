@@ -114,4 +114,97 @@ public class ExtractSliceTests
         var slice = new LlmStubExtractSlice();
         Assert.IsAssignableFrom<IExtractSlice>(slice);
     }
+
+    // ── HTML detection logic ──────────────────────────────────────────────────
+
+    /// <summary>
+    /// Verifies that HTML content (starting with '&lt;') is detected as HTML
+    /// and that HtmlToMarkdownExtractSlice converts it to Markdown (no raw tags).
+    /// This simulates the pipeline extract stage pre-conversion behavior.
+    /// </summary>
+    [Fact]
+    public async Task HtmlDetection_InputStartingWithAngleBracket_IsConvertedToMarkdown()
+    {
+        const string htmlInput = "<h1>Hello</h1><p>World</p>";
+
+        // The pipeline logic: if IsHtml(input) → pre-convert with HtmlToMarkdownExtractSlice
+        Assert.True(IsHtml(htmlInput), "Input starting with '<' should be detected as HTML");
+
+        var converter = new HtmlToMarkdownExtractSlice();
+        var converted = (await converter.ExecuteAsync(htmlInput)).Markdown;
+
+        // The converted markdown should NOT contain raw HTML tags
+        Assert.DoesNotContain("<h1>", converted);
+        Assert.DoesNotContain("<p>", converted);
+        // But should contain the text
+        Assert.Contains("Hello", converted);
+        Assert.Contains("World", converted);
+    }
+
+    [Fact]
+    public async Task HtmlDetection_InputContainingHtmlTag_IsConvertedToMarkdown()
+    {
+        const string htmlInput = "<!DOCTYPE html><html><body><h1>Test</h1></body></html>";
+
+        Assert.True(IsHtml(htmlInput), "Input containing '<html' should be detected as HTML");
+
+        var converter = new HtmlToMarkdownExtractSlice();
+        var converted = (await converter.ExecuteAsync(htmlInput)).Markdown;
+
+        Assert.Contains("Test", converted);
+        Assert.DoesNotContain("<html>", converted);
+    }
+
+    [Fact]
+    public void HtmlDetection_PlainTextInput_IsNotDetectedAsHtml()
+    {
+        const string plainText = "This is plain text without any HTML tags.";
+        Assert.False(IsHtml(plainText), "Plain text should not be detected as HTML");
+    }
+
+    [Fact]
+    public void HtmlDetection_MarkdownInput_IsNotDetectedAsHtml()
+    {
+        const string markdownInput = "# Heading\n\nSome **bold** text.";
+        Assert.False(IsHtml(markdownInput), "Markdown should not be detected as HTML");
+    }
+
+    /// <summary>
+    /// Verifies that when <see cref="LlmStubExtractSlice"/> receives Markdown (pre-converted
+    /// from HTML), it stores the Markdown content (not raw HTML) in the result.
+    /// This mirrors the pipeline's HTML→Markdown→LLM flow using the stub to avoid network calls.
+    /// </summary>
+    [Fact]
+    public async Task Pipeline_HtmlInput_IsPreConvertedToMarkdown_BeforeLlmStub()
+    {
+        const string htmlInput = "<h1>The Matrix</h1><p>A sci-fi film.</p>";
+
+        // Step 1: detect HTML and pre-convert
+        Assert.True(IsHtml(htmlInput));
+        var converter = new HtmlToMarkdownExtractSlice();
+        var markdown = (await converter.ExecuteAsync(htmlInput)).Markdown;
+
+        // The markdown should NOT contain raw HTML
+        Assert.DoesNotContain("<h1>", markdown);
+        Assert.DoesNotContain("<p>", markdown);
+        Assert.Contains("The Matrix", markdown);
+
+        // Step 2: pass Markdown to the stub (simulating LlmExtractSlice)
+        var stub = new LlmStubExtractSlice();
+        var extractResult = await stub.ExecuteAsync(markdown);
+
+        // The stub receives clean Markdown, not raw HTML
+        Assert.NotNull(extractResult);
+        Assert.Equal(markdown, extractResult.Markdown);
+        Assert.DoesNotContain("<h1>", extractResult.Markdown);
+    }
+
+    /// <summary>Mirrors the IsHtml helper in Pipeline.cs.</summary>
+    private static bool IsHtml(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            return false;
+        var trimmed = input.TrimStart();
+        return trimmed.StartsWith('<') || trimmed.Contains("<html", StringComparison.OrdinalIgnoreCase);
+    }
 }
