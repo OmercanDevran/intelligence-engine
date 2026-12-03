@@ -1,8 +1,8 @@
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using IntelligenceEngine.Core.Config;
 using IntelligenceEngine.Core.Registry;
+using IntelligenceEngine.Slices.Common;
 
 namespace IntelligenceEngine.Slices.Fetch;
 
@@ -98,46 +98,19 @@ public sealed class DeepThinkSlice : IDeepThinkSlice
 
         var userMessage = $"Query: {query}{contextText}";
 
-        var request = new ChatRequest
-        {
-            Model = _llmConfig.Model,
-            MaxTokens = 1024,
-            Messages =
-            [
-                new() { Role = "system", Content = systemPrompt },
-                new() { Role = "user", Content = userMessage }
-            ]
-        };
-
         try
         {
-            using var req = new HttpRequestMessage(
-                HttpMethod.Post,
-                $"{_llmConfig.BaseUrl.TrimEnd('/')}/chat/completions")
-            {
-                Content = JsonContent.Create(request)
-            };
+            var content = await OpenAiChatClient.SendCompletionAsync(
+                http,
+                _llmConfig,
+                systemPrompt,
+                userMessage,
+                maxTokens: 1024,
+                ct);
 
-            var apiKey = _llmConfig.ResolveApiKey();
-            if (!string.IsNullOrWhiteSpace(apiKey))
-                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
-
-            var response = await http.SendAsync(req, ct);
-            response.EnsureSuccessStatusCode();
-
-            var completion = await response.Content.ReadFromJsonAsync<ChatCompletion>(cancellationToken: ct)
-                ?? throw new InvalidOperationException("Empty response from LLM");
-
-            var content = completion.Choices[0].Message.Content?.Trim() ?? "{}";
-
-            // Strip markdown code fences if present
-            if (content.StartsWith("```"))
-            {
-                var start = content.IndexOf('{');
-                var end = content.LastIndexOf('}');
-                if (start >= 0 && end > start)
-                    content = content[start..(end + 1)];
-            }
+            content = string.IsNullOrWhiteSpace(content)
+                ? "{}"
+                : OpenAiChatClient.StripJsonEnvelope(content);
 
             var result = JsonSerializer.Deserialize<ReasoningResult>(content) ?? new ReasoningResult();
             return result;
@@ -179,37 +152,15 @@ public sealed class DeepThinkSlice : IDeepThinkSlice
 
         var userMessage = $"Query: {query}{contextText}";
 
-        var request = new ChatRequest
-        {
-            Model = _llmConfig.Model,
-            MaxTokens = 1024,
-            Messages =
-            [
-                new() { Role = "system", Content = systemPrompt },
-                new() { Role = "user", Content = userMessage }
-            ]
-        };
-
         try
         {
-            using var req = new HttpRequestMessage(
-                HttpMethod.Post,
-                $"{_llmConfig.BaseUrl.TrimEnd('/')}/chat/completions")
-            {
-                Content = JsonContent.Create(request)
-            };
-
-            var apiKey = _llmConfig.ResolveApiKey();
-            if (!string.IsNullOrWhiteSpace(apiKey))
-                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
-
-            var response = await http.SendAsync(req, ct);
-            response.EnsureSuccessStatusCode();
-
-            var completion = await response.Content.ReadFromJsonAsync<ChatCompletion>(cancellationToken: ct)
-                ?? throw new InvalidOperationException("Empty response from LLM");
-
-            return completion.Choices[0].Message.Content?.Trim() ?? string.Empty;
+            return await OpenAiChatClient.SendCompletionAsync(
+                http,
+                _llmConfig,
+                systemPrompt,
+                userMessage,
+                maxTokens: 1024,
+                ct);
         }
         catch
         {
@@ -224,28 +175,5 @@ public sealed class DeepThinkSlice : IDeepThinkSlice
         [JsonPropertyName("answer")] public string Answer { get; init; } = string.Empty;
         [JsonPropertyName("gaps")] public List<string> Gaps { get; init; } = [];
         [JsonPropertyName("confidence")] public double Confidence { get; init; } = 0.0;
-    }
-
-    private sealed record ChatRequest
-    {
-        [JsonPropertyName("model")] public string Model { get; init; } = string.Empty;
-        [JsonPropertyName("messages")] public List<ChatMessage> Messages { get; init; } = [];
-        [JsonPropertyName("max_tokens")] public int MaxTokens { get; init; } = 1024;
-    }
-
-    private sealed record ChatMessage
-    {
-        [JsonPropertyName("role")] public string Role { get; init; } = string.Empty;
-        [JsonPropertyName("content")] public string Content { get; init; } = string.Empty;
-    }
-
-    private sealed record ChatCompletion
-    {
-        [JsonPropertyName("choices")] public List<ChatChoice> Choices { get; init; } = [];
-    }
-
-    private sealed record ChatChoice
-    {
-        [JsonPropertyName("message")] public ChatMessage Message { get; init; } = new();
     }
 }

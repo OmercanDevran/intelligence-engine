@@ -1,12 +1,11 @@
-version: "3.9"
-
 services:
   searxng:
     image: searxng/searxng:latest
+    restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8888:8080"
     environment:
-      - SEARXNG_SECRET_KEY=changeme
+      - SEARXNG_SECRET=${SEARXNG_SECRET_KEY:-intelligence-engine-searxng-local-dev-key-2024}
     volumes:
       - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
 
@@ -14,11 +13,31 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    restart: unless-stopped
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
-      - IntelligenceEngine__FetchProvider=searxng
+      - IntelligenceEngine__IntentProvider=${IE_INTENT_PROVIDER:-llm}
+      - IntelligenceEngine__FetchProvider=${IE_FETCH_PROVIDER:-searxng}
+      - IntelligenceEngine__BypassProvider=${IE_BYPASS_PROVIDER:-none}
+      - IntelligenceEngine__ExtractProvider=${IE_EXTRACT_PROVIDER:-llm}
+      - IntelligenceEngine__EnrichProvider=${IE_ENRICH_PROVIDER:-tmdb-stub}
+      - IntelligenceEngine__StoreProvider=sqlite
+      - IntelligenceEngine__Store__ConnectionString=Data Source=/data/intelligence.db
       - IntelligenceEngine__SearXng__BaseUrl=http://searxng:8080
+      - IntelligenceEngine__SearXng__Format=json
+      - IntelligenceEngine__SearXng__Categories=general
+      - IntelligenceEngine__SearXng__Language=auto
+      - IntelligenceEngine__Llm__BaseUrl=${IE_LLM_BASE_URL:-http://host.docker.internal:20128/v1}
+      - IntelligenceEngine__Llm__ApiKey=${IE_LLM_API_KEY:-}
+      - IntelligenceEngine__Llm__Model=${IE_LLM_MODEL:-antigravity/gemini-4-hydrogen-sonar}
+      - IntelligenceEngine__Llm__MaxTokens=${IE_LLM_MAX_TOKENS:-1200}
+      - IntelligenceEngine__Llm__AllowGenerated=${IE_LLM_ALLOW_GENERATED:-false}
+    volumes:
+      - intelligence_data:/data
     depends_on:
       - searxng
     ports:
-      - "5000:8080"
+      - "127.0.0.1:${INTELLIGENCE_ENGINE_PORT:-5085}:8080"
+
+volumes:
+  intelligence_data:

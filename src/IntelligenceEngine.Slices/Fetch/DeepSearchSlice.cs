@@ -1,8 +1,7 @@
-using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using IntelligenceEngine.Core.Config;
 using IntelligenceEngine.Core.Registry;
+using IntelligenceEngine.Slices.Common;
 
 namespace IntelligenceEngine.Slices.Fetch;
 
@@ -74,23 +73,23 @@ public sealed class DeepSearchSlice : IDeepSearchSlice
             }
             using (doc)
             {
-            if (!doc.RootElement.TryGetProperty("results", out var resultsElem) ||
-                resultsElem.ValueKind != JsonValueKind.Array)
-                continue;
+                if (!doc.RootElement.TryGetProperty("results", out var resultsElem) ||
+                    resultsElem.ValueKind != JsonValueKind.Array)
+                    continue;
 
-            foreach (var result in resultsElem.EnumerateArray())
-            {
-                // Extract URL for deduplication
-                string? url = null;
-                if (result.TryGetProperty("url", out var urlElem))
-                    url = urlElem.GetString();
-
-                if (url is null || seenUrls.Add(url))
+                foreach (var result in resultsElem.EnumerateArray())
                 {
-                    // Clone the element so it survives after doc is disposed
-                    allResults.Add(result.Clone());
+                    // Extract URL for deduplication
+                    string? url = null;
+                    if (result.TryGetProperty("url", out var urlElem))
+                        url = urlElem.GetString();
+
+                    if (url is null || seenUrls.Add(url))
+                    {
+                        // Clone the element so it survives after doc is disposed
+                        allResults.Add(result.Clone());
+                    }
                 }
-            }
             }
         }
 
@@ -113,46 +112,19 @@ public sealed class DeepSearchSlice : IDeepSearchSlice
             Example: ["sub-query 1", "sub-query 2", "sub-query 3"]
             """;
 
-        var request = new ChatRequest
-        {
-            Model = _llmConfig.Model,
-            MaxTokens = 512,
-            Messages =
-            [
-                new() { Role = "system", Content = systemPrompt },
-                new() { Role = "user", Content = $"Generate {_searchModeConfig.SubQueryCount} sub-queries for: {query}" }
-            ]
-        };
-
-        using var req = new HttpRequestMessage(
-            HttpMethod.Post,
-            $"{_llmConfig.BaseUrl.TrimEnd('/')}/chat/completions")
-        {
-            Content = JsonContent.Create(request)
-        };
-
-        var apiKey = _llmConfig.ResolveApiKey();
-        if (!string.IsNullOrWhiteSpace(apiKey))
-            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
-
         try
         {
-            var response = await http.SendAsync(req, ct);
-            response.EnsureSuccessStatusCode();
+            var content = await OpenAiChatClient.SendCompletionAsync(
+                http,
+                _llmConfig,
+                systemPrompt,
+                $"Generate {_searchModeConfig.SubQueryCount} sub-queries for: {query}",
+                maxTokens: 512,
+                ct);
 
-            var completion = await response.Content.ReadFromJsonAsync<ChatCompletion>(cancellationToken: ct)
-                ?? throw new InvalidOperationException("Empty response from LLM");
-
-            var content = completion.Choices[0].Message.Content?.Trim() ?? "[]";
-
-            // Strip markdown code fences if present
-            if (content.StartsWith("```"))
-            {
-                var start = content.IndexOf('[');
-                var end = content.LastIndexOf(']');
-                if (start >= 0 && end > start)
-                    content = content[start..(end + 1)];
-            }
+            content = string.IsNullOrWhiteSpace(content)
+                ? "[]"
+                : OpenAiChatClient.StripJsonEnvelope(content, '[', ']');
 
             var subQueries = JsonSerializer.Deserialize<List<string>>(content) ?? [];
             return subQueries;
@@ -195,28 +167,5 @@ public sealed class DeepSearchSlice : IDeepSearchSlice
         writer.Flush();
 
         return System.Text.Encoding.UTF8.GetString(ms.ToArray());
-    }
-
-    private sealed record ChatRequest
-    {
-        [JsonPropertyName("model")] public string Model { get; init; } = string.Empty;
-        [JsonPropertyName("messages")] public List<ChatMessage> Messages { get; init; } = [];
-        [JsonPropertyName("max_tokens")] public int MaxTokens { get; init; } = 512;
-    }
-
-    private sealed record ChatMessage
-    {
-        [JsonPropertyName("role")] public string Role { get; init; } = string.Empty;
-        [JsonPropertyName("content")] public string Content { get; init; } = string.Empty;
-    }
-
-    private sealed record ChatCompletion
-    {
-        [JsonPropertyName("choices")] public List<ChatChoice> Choices { get; init; } = [];
-    }
-
-    private sealed record ChatChoice
-    {
-        [JsonPropertyName("message")] public ChatMessage Message { get; init; } = new();
     }
 }

@@ -106,6 +106,16 @@ if (storeProvider == "sqlite")
     var connStr = engineConfig.Store.ConnectionString.Length > 0
         ? engineConfig.Store.ConnectionString
         : "Data Source=intelligence.db";
+
+    var csBuilder = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder(connStr);
+    if (!string.IsNullOrWhiteSpace(csBuilder.DataSource) &&
+        !string.Equals(csBuilder.DataSource, ":memory:", StringComparison.OrdinalIgnoreCase))
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(csBuilder.DataSource));
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+    }
+
     builder.Services.AddDbContext<AssetDbContext>(opts =>
         opts.UseSqlite(connStr));
 }
@@ -136,14 +146,53 @@ builder.Services.AddOpenApi();
 
 var app = builder.Build();
 
-// Ensure DB is created (SQLite migration / InMemory)
+// Ensure DB is created and lightweight columns exist (SQLite / InMemory)
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AssetDbContext>();
     db.Database.EnsureCreated();
+
+    if (storeProvider == "sqlite")
+    {
+        db.Database.OpenConnection();
+        try
+        {
+            using var checkCmd = db.Database.GetDbConnection().CreateCommand();
+            checkCmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('Assets') WHERE name = 'AssetType';";
+            var hasAssetType = Convert.ToInt32(checkCmd.ExecuteScalar()) > 0;
+            if (!hasAssetType)
+            {
+                using var alterCmd = db.Database.GetDbConnection().CreateCommand();
+                alterCmd.CommandText = "ALTER TABLE Assets ADD COLUMN AssetType TEXT NOT NULL DEFAULT '';";
+                alterCmd.ExecuteNonQuery();
+            }
+        }
+        finally
+        {
+            db.Database.CloseConnection();
+        }
+    }
 }
 
 app.MapOpenApi();
+
+app.MapGet("/health", async (AssetDbContext db, EngineConfig cfg, CancellationToken ct) =>
+{
+    var canConnect = await db.Database.CanConnectAsync(ct);
+    return canConnect
+        ? Results.Ok(new
+        {
+            status = "healthy",
+            intentProvider = cfg.IntentProvider,
+            fetchProvider = cfg.FetchProvider,
+            extractProvider = cfg.ExtractProvider,
+            enrichProvider = cfg.EnrichProvider,
+            storeProvider = cfg.StoreProvider
+        })
+        : Results.Problem("Database connectivity check failed.", statusCode: StatusCodes.Status503ServiceUnavailable);
+})
+.WithName("HealthCheck")
+.WithTags("Health");
 
 // Map endpoint groups
 app.MapCrawlEndpoints();

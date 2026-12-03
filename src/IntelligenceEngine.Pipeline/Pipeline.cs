@@ -137,9 +137,7 @@ public sealed class Pipeline : IPipeline
 
                 case "extract":
                     var rawContent = bypassResult?.Html ?? fetchResult?.Html ?? string.Empty;
-                    var htmlContent = IsHtml(rawContent)
-                        ? (await _htmlToMarkdown.ExecuteAsync(rawContent, cancellationToken)).Markdown
-                        : rawContent;
+                    var htmlContent = await PrepareExtractInputAsync(rawContent, cancellationToken);
                     extractResult = await _extractSlice.ExecuteAsync(htmlContent, cancellationToken);
                     context.Items["extract"] = extractResult;
                     // Map all extracted fields into the asset
@@ -153,11 +151,28 @@ public sealed class Pipeline : IPipeline
                         if (root.TryGetProperty("summary", out var summaryElem) && summaryElem.GetString() is { } summary && !string.IsNullOrWhiteSpace(summary))
                             asset = asset with { Description = summary };
 
-                        if (root.TryGetProperty("type", out var typeElem) && typeElem.GetString() is { } extractedType && !string.IsNullOrWhiteSpace(extractedType) && string.IsNullOrWhiteSpace(asset.AssetType))
-                            asset = asset with { AssetType = extractedType };
+                        if (root.TryGetProperty("type", out var typeElem) &&
+                            typeElem.GetString() is { } extractedType &&
+                            !string.IsNullOrWhiteSpace(extractedType) &&
+                            (string.IsNullOrWhiteSpace(asset.AssetType) ||
+                             string.Equals(asset.AssetType, "general", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(asset.AssetType, "unknown", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            asset = asset with { AssetType = extractedType.Trim().ToLowerInvariant() };
+                        }
 
                         // Store the full LLM-extracted JSON as raw metadata
                         asset = asset with { RawMetadata = extractResult.Data };
+                    }
+
+                    var (media, links) = ExtractMediaAndLinks(asset.Id, rawContent, extractResult);
+                    if (media.Count > 0 || links.Count > 0)
+                    {
+                        asset = asset with
+                        {
+                            Media = media.Count > 0 ? media : asset.Media,
+                            Links = links.Count > 0 ? links : asset.Links
+                        };
                     }
                     break;
 
@@ -178,6 +193,8 @@ public sealed class Pipeline : IPipeline
                     break;
 
                 case "store":
+                    if (string.IsNullOrWhiteSpace(asset.Title))
+                        asset = asset with { Title = intentResult?.CanonicalQuery ?? query };
                     var storeResult = await _storeSlice.ExecuteAsync(asset, cancellationToken);
                     context.Items["store"] = storeResult;
                     asset = storeResult.Asset;
@@ -319,8 +336,196 @@ public sealed class Pipeline : IPipeline
             asset = asset with { Sources = sources };
         }
 
+        if (string.IsNullOrWhiteSpace(asset.Title))
+            asset = asset with { Title = intentResult?.CanonicalQuery ?? query };
+
         return asset;
     }
+
+    private async Task<string> PrepareExtractInputAsync(string rawContent, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(rawContent))
+            return string.Empty;
+
+        if (IsHtml(rawContent))
+            return (await _htmlToMarkdown.ExecuteAsync(rawContent, cancellationToken)).Markdown;
+
+        if (TryFormatSearchResultsMarkdown(rawContent, out var searchMarkdown))
+            return searchMarkdown;
+
+        return rawContent;
+    }
+
+    private static bool TryFormatSearchResultsMarkdown(string rawJson, out string markdown)
+    {
+        markdown = string.Empty;
+        var trimmed = rawJson.TrimStart();
+        if (!trimmed.StartsWith('{'))
+            return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(trimmed);
+            if (!doc.RootElement.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+                return false;
+
+            var sb = new System.Text.StringBuilder();
+            if (doc.RootElement.TryGetProperty("query", out var qElem) && qElem.GetString() is { Length: > 0 } q)
+                sb.AppendLine($"# Search Results for: {q}").AppendLine();
+
+            var count = 0;
+            foreach (var item in results.EnumerateArray())
+            {
+                if (count >= 12)
+                    break;
+
+                var title = GetStringProp(item, "title");
+                var url = GetStringProp(item, "url");
+                var snippet = GetStringProp(item, "content");
+                var published = GetStringProp(item, "publishedDate");
+                var image = GetStringProp(item, "img_src")
+                    ?? GetStringProp(item, "thumbnail")
+                    ?? GetStringProp(item, "thumbnail_src");
+
+                if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(url) && string.IsNullOrWhiteSpace(snippet))
+                    continue;
+
+                count++;
+                sb.AppendLine($"## {count}. {title ?? url}");
+                if (!string.IsNullOrWhiteSpace(url))
+                    sb.AppendLine($"URL: {url}");
+                if (!string.IsNullOrWhiteSpace(published))
+                    sb.AppendLine($"Published: {published}");
+                if (!string.IsNullOrWhiteSpace(image))
+                    sb.AppendLine($"Image: {image}");
+                if (!string.IsNullOrWhiteSpace(snippet))
+                    sb.AppendLine(snippet);
+                sb.AppendLine();
+            }
+
+            if (count == 0)
+                return false;
+
+            markdown = sb.ToString();
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static (IReadOnlyList<AssetMedia> Media, IReadOnlyList<AssetLink> Links) ExtractMediaAndLinks(
+        Guid assetId,
+        string rawContent,
+        ExtractResult? extractResult)
+    {
+        var media = new List<AssetMedia>();
+        var links = new List<AssetLink>();
+        var seenMedia = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenLinks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddMedia(string? url, string? altText = null)
+        {
+            if (media.Count >= 5 || !IsHttpUrl(url) || !seenMedia.Add(url!))
+                return;
+
+            media.Add(new AssetMedia
+            {
+                AssetId = assetId,
+                MediaType = "image",
+                Url = url!.Trim(),
+                AltText = string.IsNullOrWhiteSpace(altText) ? null : altText.Trim(),
+                SortOrder = media.Count
+            });
+        }
+
+        void AddLink(string? href, string? label, string rel)
+        {
+            if (links.Count >= 10 || !IsHttpUrl(href) || !seenLinks.Add(href!))
+                return;
+
+            links.Add(new AssetLink
+            {
+                AssetId = assetId,
+                Rel = rel,
+                Href = href!.Trim(),
+                Label = string.IsNullOrWhiteSpace(label) ? null : label.Trim(),
+                MediaType = "text/html"
+            });
+        }
+
+        string? assetTitle = null;
+        if (extractResult?.Data is not null)
+        {
+            var root = extractResult.Data.RootElement;
+            assetTitle = GetStringProp(root, "title");
+            AddMedia(GetStringProp(root, "imageUrl"), assetTitle);
+        }
+
+        var trimmed = rawContent.TrimStart();
+        if (trimmed.StartsWith('{'))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(trimmed);
+                if (doc.RootElement.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in results.EnumerateArray())
+                    {
+                        var itemTitle = GetStringProp(item, "title");
+                        AddLink(GetStringProp(item, "url"), itemTitle, links.Count == 0 ? "source" : "related");
+                        AddMedia(GetStringProp(item, "img_src") ?? GetStringProp(item, "thumbnail") ?? GetStringProp(item, "thumbnail_src"), itemTitle ?? assetTitle);
+                    }
+                }
+            }
+            catch (JsonException) { }
+        }
+        else if (IsHtml(rawContent))
+        {
+            foreach (Match m in MetaTagRegex.Matches(rawContent))
+            {
+                var attrs = m.Value;
+                if (attrs.Contains("og:image", StringComparison.OrdinalIgnoreCase) ||
+                    attrs.Contains("twitter:image", StringComparison.OrdinalIgnoreCase))
+                {
+                    var contentMatch = ContentAttrRegex.Match(attrs);
+                    if (contentMatch.Success)
+                        AddMedia(contentMatch.Groups[1].Value, assetTitle);
+                }
+            }
+
+            foreach (Match m in HrefRegex.Matches(rawContent))
+            {
+                AddLink(m.Groups[1].Value, null, links.Count == 0 ? "source" : "related");
+                if (links.Count >= 10)
+                    break;
+            }
+        }
+
+        return (media, links);
+    }
+
+    private static readonly Regex MetaTagRegex = new(
+        @"<meta\s+[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex ContentAttrRegex = new(
+        @"content\s*=\s*[""'](https?://[^""'>\s]+)[""']",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static string? GetStringProp(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object &&
+        element.TryGetProperty(name, out var prop) &&
+        prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()
+            : null;
+
+    private static bool IsHttpUrl(string? value) =>
+        !string.IsNullOrWhiteSpace(value) &&
+        Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) &&
+        (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+         uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Returns true if the input looks like raw HTML (starts with '&lt;' or contains '&lt;html').

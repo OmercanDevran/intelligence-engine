@@ -25,27 +25,31 @@ public static class AssetsEndpoint
         .Produces<Asset>(StatusCodes.Status200OK)
         .Produces(StatusCodes.Status404NotFound);
 
-        // GET /assets?query=&type=
-        // `type` filters by provider name; `query` performs a case-insensitive
-        // title/description text search applied after the provider filter.
+        // GET /assets?query=&type=&skip=&take=
+        // `type` filters by provider or assetType name; `query` performs a case-insensitive
+        // text search over title, description, externalId, and assetType.
         app.MapGet("/assets", async (
             string? query,
             string? type,
+            int? skip,
+            int? take,
             IAssetRepository repo,
             CancellationToken ct) =>
         {
-            // `type` maps to provider; use empty string to list across all providers
             var provider = type ?? string.Empty;
-            var assets = await repo.ListByProviderAsync(provider, skip: 0, take: 100, ct);
+            var offset = Math.Max(0, skip ?? 0);
+            var limit = Math.Clamp(take ?? 100, 1, 200);
+            var assets = await repo.ListByProviderAsync(provider, skip: offset, take: limit, ct);
 
-            // Apply optional text search over title and description in memory
             if (!string.IsNullOrWhiteSpace(query))
             {
                 var q = query.Trim();
                 assets = assets
                     .Where(a =>
                         a.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                        (a.Description != null && a.Description.Contains(q, StringComparison.OrdinalIgnoreCase)))
+                        (a.Description != null && a.Description.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                        a.ExternalId.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                        a.AssetType.Contains(q, StringComparison.OrdinalIgnoreCase))
                     .ToList();
             }
 

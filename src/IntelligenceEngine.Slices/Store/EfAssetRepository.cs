@@ -40,18 +40,29 @@ public sealed class EfAssetRepository : IAssetRepository
 
     public async Task<IReadOnlyList<Asset>> ListByProviderAsync(string provider, int skip = 0, int take = 50, CancellationToken cancellationToken = default)
     {
-        var entities = await _db.Assets
+        IQueryable<AssetEntity> query = _db.Assets
             .Include(a => a.Media)
             .Include(a => a.Links)
             .Include(a => a.People)
-            .Include(a => a.Sources)
-            .Where(a => a.Provider == provider)
-            .OrderByDescending(a => a.CreatedAt)
+            .Include(a => a.Sources);
+
+        if (!string.IsNullOrWhiteSpace(provider))
+        {
+            var filter = provider.Trim().ToLowerInvariant();
+            query = query.Where(a =>
+                a.Provider.ToLower() == filter ||
+                a.AssetType.ToLower() == filter);
+        }
+
+        var entities = await query.ToListAsync(cancellationToken);
+
+        return entities
+            .OrderByDescending(a => a.UpdatedAt)
+            .ThenByDescending(a => a.CreatedAt)
             .Skip(skip)
             .Take(take)
-            .ToListAsync(cancellationToken);
-
-        return entities.Select(MapToDomain).ToList();
+            .Select(MapToDomain)
+            .ToList();
     }
 
     public async Task<Asset> UpsertAsync(Asset asset, CancellationToken cancellationToken = default)
@@ -63,6 +74,20 @@ public sealed class EfAssetRepository : IAssetRepository
             .Include(a => a.Sources)
             .FirstOrDefaultAsync(a => a.Id == asset.Id, cancellationToken);
 
+        if (existing is null &&
+            !string.IsNullOrWhiteSpace(asset.Provider) &&
+            !string.IsNullOrWhiteSpace(asset.ExternalId))
+        {
+            existing = await _db.Assets
+                .Include(a => a.Media)
+                .Include(a => a.Links)
+                .Include(a => a.People)
+                .Include(a => a.Sources)
+                .FirstOrDefaultAsync(
+                    a => a.Provider == asset.Provider && a.ExternalId == asset.ExternalId,
+                    cancellationToken);
+        }
+
         if (existing is null)
         {
             var entity = MapToEntity(asset);
@@ -71,9 +96,10 @@ public sealed class EfAssetRepository : IAssetRepository
             return asset;
         }
 
-        // Update scalar fields
+        // Update scalar fields, keeping the canonical existing ID to preserve FK and unique constraints
         existing.Provider = asset.Provider;
         existing.ExternalId = asset.ExternalId;
+        existing.AssetType = asset.AssetType;
         existing.Title = asset.Title;
         existing.Description = asset.Description;
         existing.PublishedAt = asset.PublishedAt;
@@ -84,19 +110,19 @@ public sealed class EfAssetRepository : IAssetRepository
         existing.Enrichments = asset.Enrichments is not null
             ? asset.Enrichments.RootElement.GetRawText() : null;
 
-        // Replace child collections
+        // Replace child collections with fresh child IDs to avoid EF tracker PK collisions on repeated upserts
         _db.AssetMedia.RemoveRange(existing.Media);
         _db.AssetLinks.RemoveRange(existing.Links);
         _db.AssetPeople.RemoveRange(existing.People);
         _db.SourceRecords.RemoveRange(existing.Sources);
 
-        existing.Media = asset.Media.Select(m => MapMedia(m)).ToList();
-        existing.Links = asset.Links.Select(l => MapLink(l)).ToList();
-        existing.People = asset.People.Select(p => MapPerson(p)).ToList();
-        existing.Sources = asset.Sources.Select(s => MapSource(s)).ToList();
+        existing.Media = asset.Media.Select(m => MapMedia(m, existing.Id, Guid.NewGuid())).ToList();
+        existing.Links = asset.Links.Select(l => MapLink(l, existing.Id, Guid.NewGuid())).ToList();
+        existing.People = asset.People.Select(p => MapPerson(p, existing.Id, Guid.NewGuid())).ToList();
+        existing.Sources = asset.Sources.Select(s => MapSource(s, existing.Id, Guid.NewGuid())).ToList();
 
         await _db.SaveChangesAsync(cancellationToken);
-        return asset;
+        return MapToDomain(existing);
     }
 
     public async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
@@ -116,6 +142,7 @@ public sealed class EfAssetRepository : IAssetRepository
         Id = e.Id,
         Provider = e.Provider,
         ExternalId = e.ExternalId,
+        AssetType = e.AssetType,
         Title = e.Title,
         Description = e.Description,
         PublishedAt = e.PublishedAt,
@@ -175,6 +202,7 @@ public sealed class EfAssetRepository : IAssetRepository
         Id = a.Id,
         Provider = a.Provider,
         ExternalId = a.ExternalId,
+        AssetType = a.AssetType,
         Title = a.Title,
         Description = a.Description,
         PublishedAt = a.PublishedAt,
@@ -183,16 +211,16 @@ public sealed class EfAssetRepository : IAssetRepository
         ExpiresAt = a.ExpiresAt,
         RawMetadata = a.RawMetadata?.RootElement.GetRawText(),
         Enrichments = a.Enrichments?.RootElement.GetRawText(),
-        Media = a.Media.Select(m => MapMedia(m)).ToList(),
-        Links = a.Links.Select(l => MapLink(l)).ToList(),
-        People = a.People.Select(p => MapPerson(p)).ToList(),
-        Sources = a.Sources.Select(s => MapSource(s)).ToList(),
+        Media = a.Media.Select(m => MapMedia(m, a.Id)).ToList(),
+        Links = a.Links.Select(l => MapLink(l, a.Id)).ToList(),
+        People = a.People.Select(p => MapPerson(p, a.Id)).ToList(),
+        Sources = a.Sources.Select(s => MapSource(s, a.Id)).ToList(),
     };
 
-    private static AssetMediaEntity MapMedia(AssetMedia m) => new()
+    private static AssetMediaEntity MapMedia(AssetMedia m, Guid assetId, Guid? overrideId = null) => new()
     {
-        Id = m.Id,
-        AssetId = m.AssetId,
+        Id = overrideId ?? m.Id,
+        AssetId = assetId,
         MediaType = m.MediaType,
         Url = m.Url,
         MimeType = m.MimeType,
@@ -204,20 +232,20 @@ public sealed class EfAssetRepository : IAssetRepository
         SortOrder = m.SortOrder,
     };
 
-    private static AssetLinkEntity MapLink(AssetLink l) => new()
+    private static AssetLinkEntity MapLink(AssetLink l, Guid assetId, Guid? overrideId = null) => new()
     {
-        Id = l.Id,
-        AssetId = l.AssetId,
+        Id = overrideId ?? l.Id,
+        AssetId = assetId,
         Rel = l.Rel,
         Href = l.Href,
         Label = l.Label,
         MediaType = l.MediaType,
     };
 
-    private static AssetPersonEntity MapPerson(AssetPerson p) => new()
+    private static AssetPersonEntity MapPerson(AssetPerson p, Guid assetId, Guid? overrideId = null) => new()
     {
-        Id = p.Id,
-        AssetId = p.AssetId,
+        Id = overrideId ?? p.Id,
+        AssetId = assetId,
         Role = p.Role,
         Name = p.Name,
         ExternalId = p.ExternalId,
@@ -225,10 +253,10 @@ public sealed class EfAssetRepository : IAssetRepository
         AvatarUrl = p.AvatarUrl,
     };
 
-    private static SourceRecordEntity MapSource(SourceRecord s) => new()
+    private static SourceRecordEntity MapSource(SourceRecord s, Guid assetId, Guid? overrideId = null) => new()
     {
-        Id = s.Id,
-        AssetId = s.AssetId,
+        Id = overrideId ?? s.Id,
+        AssetId = assetId,
         Provider = s.Provider,
         RunId = s.RunId,
         FetchedAt = s.FetchedAt,

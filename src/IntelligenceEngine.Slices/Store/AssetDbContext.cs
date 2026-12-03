@@ -27,6 +27,7 @@ public sealed class AssetDbContext : DbContext
             e.Property(x => x.Id).ValueGeneratedNever();
             e.Property(x => x.Provider).IsRequired().HasMaxLength(256);
             e.Property(x => x.ExternalId).IsRequired().HasMaxLength(512);
+            e.Property(x => x.AssetType).IsRequired().HasMaxLength(128);
             e.Property(x => x.Title).IsRequired().HasMaxLength(1024);
             e.Property(x => x.Description);
             e.Property(x => x.PublishedAt);
@@ -108,6 +109,7 @@ public sealed class AssetEntity
     public Guid Id { get; set; }
     public string Provider { get; set; } = string.Empty;
     public string ExternalId { get; set; } = string.Empty;
+    public string AssetType { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public string? Description { get; set; }
     public DateTimeOffset? PublishedAt { get; set; }

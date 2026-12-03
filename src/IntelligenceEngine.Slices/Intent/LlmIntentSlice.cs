@@ -1,8 +1,7 @@
-using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using IntelligenceEngine.Core.Config;
 using IntelligenceEngine.Core.Registry;
+using IntelligenceEngine.Slices.Common;
 
 namespace IntelligenceEngine.Slices.Intent;
 
@@ -14,7 +13,7 @@ namespace IntelligenceEngine.Slices.Intent;
 public sealed class LlmIntentSlice : IIntentSlice
 {
     private static readonly string[] KnownTypes =
-        ["movie", "music", "book", "news", "finance", "person", "place", "general"];
+        ["movie", "series", "music", "book", "news", "finance", "person", "place", "general"];
 
     private readonly HttpClient _http;
     private readonly LlmConfig _config;
@@ -44,42 +43,15 @@ public sealed class LlmIntentSlice : IIntentSlice
             - Respond with ONLY the JSON object, nothing else{{noGenerateInstruction}}
             """;
 
-        var request = new ChatRequest
-        {
-            Model = _config.Model,
-            MaxTokens = 150,
-            Messages =
-            [
-                new() { Role = "system", Content = systemPrompt },
-                new() { Role = "user", Content = input }
-            ]
-        };
+        var content = await OpenAiChatClient.SendCompletionAsync(
+            _http,
+            _config,
+            systemPrompt,
+            input,
+            maxTokens: 150,
+            cancellationToken);
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_config.BaseUrl.TrimEnd('/')}/chat/completions")
-        {
-            Content = JsonContent.Create(request)
-        };
-
-        var apiKey = _config.ResolveApiKey();
-        if (!string.IsNullOrWhiteSpace(apiKey))
-            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
-
-        var response = await _http.SendAsync(req, cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        var completion = await response.Content.ReadFromJsonAsync<ChatCompletion>(cancellationToken: cancellationToken)
-            ?? throw new InvalidOperationException("Empty response from LLM");
-
-        var content = completion.Choices[0].Message.Content?.Trim() ?? string.Empty;
-
-        // Strip markdown code fences if model wrapped it
-        if (content.StartsWith("```"))
-        {
-            var start = content.IndexOf('{');
-            var end = content.LastIndexOf('}');
-            if (start >= 0 && end > start)
-                content = content[start..(end + 1)];
-        }
+        content = OpenAiChatClient.StripJsonEnvelope(content);
 
         try
         {
@@ -97,29 +69,5 @@ public sealed class LlmIntentSlice : IIntentSlice
             // LLM didn't follow format — fall back gracefully
             return new IntentResult("general", input);
         }
-    }
-
-    // Minimal OpenAI-compatible DTOs (private to this file)
-    private sealed record ChatRequest
-    {
-        [JsonPropertyName("model")] public string Model { get; init; } = string.Empty;
-        [JsonPropertyName("messages")] public List<ChatMessage> Messages { get; init; } = [];
-        [JsonPropertyName("max_tokens")] public int MaxTokens { get; init; } = 1024;
-    }
-
-    private sealed record ChatMessage
-    {
-        [JsonPropertyName("role")] public string Role { get; init; } = string.Empty;
-        [JsonPropertyName("content")] public string Content { get; init; } = string.Empty;
-    }
-
-    private sealed record ChatCompletion
-    {
-        [JsonPropertyName("choices")] public List<ChatChoice> Choices { get; init; } = [];
-    }
-
-    private sealed record ChatChoice
-    {
-        [JsonPropertyName("message")] public ChatMessage Message { get; init; } = new();
     }
 }

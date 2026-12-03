@@ -27,6 +27,7 @@ RUN dotnet publish src/IntelligenceEngine.Api/IntelligenceEngine.Api.csproj \
 # Runtime stage
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
+RUN mkdir -p /data && chmod 777 /data
 COPY --from=build /app/publish .
 EXPOSE 8080
 ENTRYPOINT ["dotnet", "IntelligenceEngine.Api.dll"]

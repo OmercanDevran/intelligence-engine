@@ -32,7 +32,13 @@ public sealed class SqliteStoreSlice : IStoreSlice
 
     public async Task<StoreResult> ExecuteAsync(Asset input, CancellationToken cancellationToken = default)
     {
-        var existing = await _db.Assets.AnyAsync(a => a.Id == input.Id, cancellationToken);
+        var existing = await _db.Assets.AnyAsync(
+            a => a.Id == input.Id ||
+                 (!string.IsNullOrEmpty(input.Provider) &&
+                  !string.IsNullOrEmpty(input.ExternalId) &&
+                  a.Provider == input.Provider &&
+                  a.ExternalId == input.ExternalId),
+            cancellationToken);
         var saved = await Repository.UpsertAsync(input, cancellationToken);
         return new StoreResult
         {

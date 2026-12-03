@@ -5,6 +5,7 @@ server:
   secret_key: "intelligence-engine-searxng-local-dev-key-2024"
   bind_address: "0.0.0.0:8080"
   public_instance: false
+  limiter: false
 
 search:
   formats:
