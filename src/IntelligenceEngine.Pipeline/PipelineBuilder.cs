@@ -39,8 +39,14 @@ public sealed class PipelineBuilder : IPipelineBuilder
     {
         ArgumentNullException.ThrowIfNull(config);
 
+        // When FetchProvider is "deep-search", use a standard fetch slice (searxng) for the
+        // normal pipeline path; DeepSearchSlice is wired separately and invoked from the fetch stage.
+        var fetchProvider = string.Equals(config.FetchProvider, "deep-search", StringComparison.OrdinalIgnoreCase)
+            ? "searxng"
+            : config.FetchProvider;
+
         var intentSlice = ResolveSlice<IIntentSlice>(config.IntentProvider);
-        var fetchSlice = ResolveSlice<IFetchSlice>(config.FetchProvider);
+        var fetchSlice = ResolveSlice<IFetchSlice>(fetchProvider);
         var bypassSlice = ResolveSlice<IBypassSlice>(config.BypassProvider);
         var extractSlice = ResolveSlice<IExtractSlice>(config.ExtractProvider);
         var enrichSlice = ResolveSlice<IEnrichSlice>(config.EnrichProvider);
@@ -48,7 +54,16 @@ public sealed class PipelineBuilder : IPipelineBuilder
 
         var crawlConfig = config.Crawl ?? new IntelligenceEngine.Core.Config.CrawlConfig();
 
-        return new Pipeline(config, crawlConfig, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice);
+        // Resolve IDeepSearchSlice when deep-search mode is active
+        IDeepSearchSlice? deepSearchSlice = null;
+        var isDeepSearch = string.Equals(config.FetchProvider, "deep-search", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(config.SearchMode.Mode, "deep-search", StringComparison.OrdinalIgnoreCase);
+        if (isDeepSearch)
+        {
+            deepSearchSlice = ActivatorUtilities.CreateInstance<DeepSearchSlice>(_serviceProvider);
+        }
+
+        return new Pipeline(config, crawlConfig, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice, deepSearchSlice);
     }
 
     /// <summary>

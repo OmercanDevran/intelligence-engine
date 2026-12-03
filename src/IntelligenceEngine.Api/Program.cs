@@ -35,6 +35,7 @@ if (isTestingEnv)
         SearXng = engineConfig.SearXng,
         Crawl = engineConfig.Crawl,
         Playwright = engineConfig.Playwright,
+        SearchMode = engineConfig.SearchMode,
     };
 }
 
@@ -51,6 +52,9 @@ builder.Services.AddSingleton(engineConfig.Crawl);
 
 // Register Playwright config so PlaywrightFetchSlice can get it via DI
 builder.Services.AddSingleton(engineConfig.Playwright);
+
+// Register SearchMode config so DeepSearchSlice can get it via DI
+builder.Services.AddSingleton(engineConfig.SearchMode);
 
 // Register pipeline
 builder.Services.AddIntelligencePipeline();
