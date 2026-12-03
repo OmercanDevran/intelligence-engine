@@ -11,6 +11,134 @@ using Xunit;
 
 namespace IntelligenceEngine.Tests.Slices;
 
+public class UrlNormalizerTests
+{
+    // ── UTM stripping ────────────────────────────────────────────────────────
+
+    [Fact]
+    public void Normalize_StripsUtmSource()
+    {
+        var result = UrlNormalizer.Normalize("https://example.com/page?utm_source=google");
+        Assert.Equal("https://example.com/page", result);
+    }
+
+    [Fact]
+    public void Normalize_StripsUtmMedium()
+    {
+        var result = UrlNormalizer.Normalize("https://example.com/page?utm_medium=email");
+        Assert.Equal("https://example.com/page", result);
+    }
+
+    [Fact]
+    public void Normalize_StripsUtmCampaign()
+    {
+        var result = UrlNormalizer.Normalize("https://example.com/page?utm_campaign=spring2024");
+        Assert.Equal("https://example.com/page", result);
+    }
+
+    [Fact]
+    public void Normalize_StripsUtmContent()
+    {
+        var result = UrlNormalizer.Normalize("https://example.com/page?utm_content=banner");
+        Assert.Equal("https://example.com/page", result);
+    }
+
+    [Fact]
+    public void Normalize_StripsUtmTerm()
+    {
+        var result = UrlNormalizer.Normalize("https://example.com/page?utm_term=shoes");
+        Assert.Equal("https://example.com/page", result);
+    }
+
+    [Fact]
+    public void Normalize_StripsAllUtmParams_KeepsOtherParams()
+    {
+        var result = UrlNormalizer.Normalize(
+            "https://example.com/page?ref=nav&utm_source=google&utm_medium=cpc&q=test");
+        Assert.Equal("https://example.com/page?ref=nav&q=test", result);
+    }
+
+    [Fact]
+    public void Normalize_StripsAllUtmParams_WhenNoOtherParams()
+    {
+        var result = UrlNormalizer.Normalize(
+            "https://example.com/page?utm_source=google&utm_medium=cpc&utm_campaign=x&utm_content=y&utm_term=z");
+        Assert.Equal("https://example.com/page", result);
+    }
+
+    // ── Trailing slash removal ───────────────────────────────────────────────
+
+    [Fact]
+    public void Normalize_RemovesTrailingSlash_FromPath()
+    {
+        var result = UrlNormalizer.Normalize("https://example.com/page/");
+        Assert.Equal("https://example.com/page", result);
+    }
+
+    [Fact]
+    public void Normalize_RemovesMultipleTrailingSlashes_FromPath()
+    {
+        // TrimEnd removes all trailing slashes
+        var result = UrlNormalizer.Normalize("https://example.com/a/b/c/");
+        Assert.Equal("https://example.com/a/b/c", result);
+    }
+
+    [Fact]
+    public void Normalize_DoesNotRemoveSlash_FromRootPath()
+    {
+        // Root "/" must remain
+        var result = UrlNormalizer.Normalize("https://example.com/");
+        Assert.Equal("https://example.com/", result);
+    }
+
+    [Fact]
+    public void Normalize_DoesNotChangeUrl_WithNoTrailingSlash()
+    {
+        var result = UrlNormalizer.Normalize("https://example.com/page");
+        Assert.Equal("https://example.com/page", result);
+    }
+
+    // ── Fragment stripping ───────────────────────────────────────────────────
+
+    [Fact]
+    public void Normalize_StripsFragment()
+    {
+        var result = UrlNormalizer.Normalize("https://example.com/page#section1");
+        Assert.Equal("https://example.com/page", result);
+    }
+
+    [Fact]
+    public void Normalize_StripsFragment_WithQuery()
+    {
+        var result = UrlNormalizer.Normalize("https://example.com/page?q=test#section");
+        Assert.Equal("https://example.com/page?q=test", result);
+    }
+
+    [Fact]
+    public void Normalize_StripsFragment_WithUtmAndTrailingSlash()
+    {
+        var result = UrlNormalizer.Normalize(
+            "https://example.com/page/?utm_source=x#top");
+        Assert.Equal("https://example.com/page", result);
+    }
+
+    // ── Edge cases ───────────────────────────────────────────────────────────
+
+    [Fact]
+    public void Normalize_ReturnsOriginal_ForRelativeUrl()
+    {
+        var result = UrlNormalizer.Normalize("/relative/path");
+        Assert.Equal("/relative/path", result);
+    }
+
+    [Fact]
+    public void Normalize_HandlesUrl_WithNoQueryOrFragment()
+    {
+        var result = UrlNormalizer.Normalize("https://example.com/some/path");
+        Assert.Equal("https://example.com/some/path", result);
+    }
+}
+
 public class FetchSliceTests
 {
     private sealed class CapturingHttpMessageHandler : HttpMessageHandler
