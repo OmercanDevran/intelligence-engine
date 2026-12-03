@@ -27,6 +27,12 @@ public sealed class Pipeline : IPipeline
     private readonly IStoreSlice _storeSlice;
     private static readonly Random _rng = new();
 
+    // Per-domain last-fetch timestamps for rate limiting
+    private readonly Dictionary<string, DateTimeOffset> _lastFetchByDomain = new(StringComparer.OrdinalIgnoreCase);
+
+    // Reusable HTML→Markdown converter (avoids allocating a new instance per BFS page)
+    private static readonly HtmlToMarkdownExtractSlice _htmlToMarkdown = new();
+
     // Regex to extract absolute http(s) hrefs from HTML
     private static readonly Regex HrefRegex = new(
         @"href\s*=\s*[""'](https?://[^""'>\s]+)[""']",
@@ -107,7 +113,7 @@ public sealed class Pipeline : IPipeline
                 case "extract":
                     var rawContent = bypassResult?.Html ?? fetchResult?.Html ?? string.Empty;
                     var htmlContent = IsHtml(rawContent)
-                        ? (await new IntelligenceEngine.Slices.Extract.HtmlToMarkdownExtractSlice().ExecuteAsync(rawContent, cancellationToken)).Markdown
+                        ? (await _htmlToMarkdown.ExecuteAsync(rawContent, cancellationToken)).Markdown
                         : rawContent;
                     extractResult = await _extractSlice.ExecuteAsync(htmlContent, cancellationToken);
                     context.Items["extract"] = extractResult;
@@ -204,6 +210,20 @@ public sealed class Pipeline : IPipeline
                             await Task.Delay(delayMs, cancellationToken);
                     }
 
+                    // Per-domain rate limiting
+                    if (_fetchConfig.PerDomainRateLimitMs > 0 && Uri.TryCreate(url, UriKind.Absolute, out var uriForDomain))
+                    {
+                        var host = uriForDomain.Host;
+                        if (_lastFetchByDomain.TryGetValue(host, out var lastFetch))
+                        {
+                            var elapsed = DateTimeOffset.UtcNow - lastFetch;
+                            var wait = TimeSpan.FromMilliseconds(_fetchConfig.PerDomainRateLimitMs) - elapsed;
+                            if (wait > TimeSpan.Zero)
+                                await Task.Delay(wait, cancellationToken);
+                        }
+                        _lastFetchByDomain[host] = DateTimeOffset.UtcNow;
+                    }
+
                     FetchResult? bfsFetch = null;
                     try
                     {
@@ -229,7 +249,7 @@ public sealed class Pipeline : IPipeline
 
                     var bfsHtml = bfsBypass?.Html ?? bfsFetch.Html;
                     var bfsContent = IsHtml(bfsHtml)
-                        ? (await new IntelligenceEngine.Slices.Extract.HtmlToMarkdownExtractSlice().ExecuteAsync(bfsHtml, cancellationToken)).Markdown
+                        ? (await _htmlToMarkdown.ExecuteAsync(bfsHtml, cancellationToken)).Markdown
                         : bfsHtml;
 
                     try
