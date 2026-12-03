@@ -128,7 +128,9 @@ public sealed class Pipeline : IPipeline
                 case "bypass":
                     if (fetchResult is null)
                         throw new InvalidOperationException("'bypass' stage requires 'fetch' to run first.");
-                    var bypassConfig = new BypassSliceConfig(Provider: _config.BypassProvider);
+                    var bypassConfig = string.Equals(_config.CaptchaProvider, "captcha", StringComparison.OrdinalIgnoreCase)
+                        ? new BypassSliceConfig(Provider: _config.BypassProvider, EndpointUrl: _config.Captcha.EndpointUrl)
+                        : new BypassSliceConfig(Provider: _config.BypassProvider);
                     bypassResult = await _bypassSlice.ExecuteAsync((bypassConfig, fetchResult), cancellationToken);
                     context.Items["bypass"] = bypassResult;
                     break;
