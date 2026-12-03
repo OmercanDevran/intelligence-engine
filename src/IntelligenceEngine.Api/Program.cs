@@ -41,6 +41,7 @@ if (isTestingEnv)
         Playwright = engineConfig.Playwright,
         SearchMode = engineConfig.SearchMode,
         DeepThink = engineConfig.DeepThink,
+        Captcha = engineConfig.Captcha,
     };
 }
 
@@ -66,6 +67,9 @@ builder.Services.AddSingleton(engineConfig.SearchMode);
 
 // Register DeepThink config so DeepThinkSlice can get it via DI
 builder.Services.AddSingleton(engineConfig.DeepThink);
+
+// Register Captcha config so captcha-bypass slices can get it via DI
+builder.Services.AddSingleton(engineConfig.Captcha);
 
 // Register pipeline
 builder.Services.AddIntelligencePipeline();
