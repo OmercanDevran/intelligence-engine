@@ -2,8 +2,11 @@ using IntelligenceEngine.Api.Endpoints;
 using IntelligenceEngine.Core.Config;
 using IntelligenceEngine.Core.Interfaces;
 using IntelligenceEngine.Pipeline;
+using IntelligenceEngine.Slices.Fetch;
 using IntelligenceEngine.Slices.Store;
 using Microsoft.EntityFrameworkCore;
+using Polly;
+using Polly.Extensions.Http;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -61,6 +64,20 @@ builder.Services.AddScoped<IPipelineBuilder, PipelineBuilder>();
 
 // Register HTTP client for fetch/bypass slices
 builder.Services.AddHttpClient();
+
+// Register named "fetch" HttpClient for HttpDirectFetchSlice with exponential-backoff
+// retry policy that retries on HTTP 429 (Too Many Requests) and 503 (Service Unavailable).
+var downloadConfig = engineConfig.Download;
+var retryPolicy = HttpPolicyExtensions
+    .HandleTransientHttpError()
+    .OrResult(r => r.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+    .WaitAndRetryAsync(
+        retryCount: downloadConfig.RetryCount,
+        sleepDurationProvider: attempt =>
+            TimeSpan.FromTicks(downloadConfig.RetryDelay.Ticks * (long)Math.Pow(2, attempt - 1)));
+
+builder.Services.AddHttpClient<HttpDirectFetchSlice>()
+    .AddPolicyHandler(retryPolicy);
 
 // Register EF Core DbContext based on store provider OR environment
 // If ASPNETCORE_ENVIRONMENT is "Testing" use InMemory regardless of config

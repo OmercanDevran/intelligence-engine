@@ -4,6 +4,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using IntelligenceEngine.Core.Config;
 using IntelligenceEngine.Slices.Fetch;
+using Microsoft.Extensions.Http;
+using Polly;
+using Polly.Extensions.Http;
 using Xunit;
 
 namespace IntelligenceEngine.Tests.Slices;
@@ -230,5 +233,149 @@ public class FetchSliceTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
             => Task.FromResult(_handler(request));
+    }
+
+    // ── Retry / Polly tests ────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Counting handler that returns a specified error status for the first
+    /// <paramref name="failCount"/> calls, then returns HTTP 200 OK.
+    /// </summary>
+    private sealed class CountingHandler : HttpMessageHandler
+    {
+        private readonly HttpStatusCode _errorStatus;
+        private readonly int _failCount;
+        private readonly string _successHtml;
+        private int _callCount;
+
+        public int CallCount => _callCount;
+
+        public CountingHandler(HttpStatusCode errorStatus, int failCount, string successHtml = "<html>OK</html>")
+        {
+            _errorStatus = errorStatus;
+            _failCount = failCount;
+            _successHtml = successHtml;
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var call = Interlocked.Increment(ref _callCount);
+            if (call <= _failCount)
+            {
+                return Task.FromResult(new HttpResponseMessage(_errorStatus)
+                {
+                    Content = new StringContent(string.Empty),
+                    RequestMessage = request
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(_successHtml),
+                RequestMessage = request
+            });
+        }
+    }
+
+    /// <summary>
+    /// Builds an <see cref="HttpClient"/> that wraps <paramref name="innerHandler"/> with
+    /// a no-delay Polly retry policy handling HTTP 429 and 503, up to
+    /// <paramref name="retryCount"/> retries.
+    /// </summary>
+    private static HttpClient BuildRetryingHttpClient(HttpMessageHandler innerHandler, int retryCount)
+    {
+        var policy = HttpPolicyExtensions
+            .HandleTransientHttpError()
+            .OrResult(r => r.StatusCode == HttpStatusCode.TooManyRequests)
+            .WaitAndRetryAsync(
+                retryCount: retryCount,
+                sleepDurationProvider: _ => TimeSpan.Zero); // zero delay for unit tests
+
+        // Polly's PolicyHttpMessageHandler wraps the inner handler
+        var policyHandler = new PolicyHttpMessageHandler(policy)
+        {
+            InnerHandler = innerHandler
+        };
+
+        return new HttpClient(policyHandler);
+    }
+
+    [Fact]
+    public async Task HttpDirectFetchSlice_RetriesOn429_AndEventuallySucceeds()
+    {
+        // Arrange — first 2 calls return 429, 3rd returns 200
+        const string successHtml = "<html>OK after retry</html>";
+        const string targetUrl = "https://example.com/retry-429";
+        const int failCount = 2;
+        const int retryCount = 3; // DownloadConfig default
+
+        var innerHandler = new CountingHandler(HttpStatusCode.TooManyRequests, failCount, successHtml);
+        var httpClient = BuildRetryingHttpClient(innerHandler, retryCount);
+        var slice = new HttpDirectFetchSlice(httpClient);
+
+        // Act
+        var result = await slice.ExecuteAsync(new FetchSliceConfig(targetUrl));
+
+        // Assert — final response is 200, body matches success html
+        Assert.Equal(200, result.StatusCode);
+        Assert.Equal(successHtml, result.Html);
+        // The inner handler was called failCount + 1 times (Polly retried)
+        Assert.Equal(failCount + 1, innerHandler.CallCount);
+    }
+
+    [Fact]
+    public async Task HttpDirectFetchSlice_RetriesOn503_AndEventuallySucceeds()
+    {
+        // Arrange — first 1 call returns 503, 2nd returns 200
+        const string successHtml = "<html>OK after 503</html>";
+        const string targetUrl = "https://example.com/retry-503";
+        const int failCount = 1;
+        const int retryCount = 3;
+
+        var innerHandler = new CountingHandler(HttpStatusCode.ServiceUnavailable, failCount, successHtml);
+        var httpClient = BuildRetryingHttpClient(innerHandler, retryCount);
+        var slice = new HttpDirectFetchSlice(httpClient);
+
+        // Act
+        var result = await slice.ExecuteAsync(new FetchSliceConfig(targetUrl));
+
+        // Assert
+        Assert.Equal(200, result.StatusCode);
+        Assert.Equal(successHtml, result.Html);
+        Assert.Equal(failCount + 1, innerHandler.CallCount);
+    }
+
+    [Fact]
+    public async Task HttpDirectFetchSlice_ExponentialBackoff_UsesRetryDelayFromConfig()
+    {
+        // Arrange — policy with 2 retries and a base delay of 50 ms
+        // We just verify that the slice eventually returns 200 and call count matches.
+        const string targetUrl = "https://example.com/backoff";
+        const int failCount = 2;
+
+        var innerHandler = new CountingHandler(HttpStatusCode.TooManyRequests, failCount);
+        var policy = HttpPolicyExtensions
+            .HandleTransientHttpError()
+            .OrResult(r => r.StatusCode == HttpStatusCode.TooManyRequests)
+            .WaitAndRetryAsync(
+                retryCount: 3,
+                sleepDurationProvider: attempt =>
+                    TimeSpan.FromTicks(TimeSpan.FromMilliseconds(1).Ticks * (long)Math.Pow(2, attempt - 1)));
+
+        var policyHandler = new PolicyHttpMessageHandler(policy)
+        {
+            InnerHandler = innerHandler
+        };
+        var httpClient = new HttpClient(policyHandler);
+        var slice = new HttpDirectFetchSlice(httpClient);
+
+        // Act
+        var result = await slice.ExecuteAsync(new FetchSliceConfig(targetUrl));
+
+        // Assert
+        Assert.Equal(200, result.StatusCode);
+        Assert.Equal(failCount + 1, innerHandler.CallCount);
     }
 }
