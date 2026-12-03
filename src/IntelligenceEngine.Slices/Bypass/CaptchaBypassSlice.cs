@@ -1,5 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using IntelligenceEngine.Core.Config;
 using IntelligenceEngine.Core.Registry;
 using IntelligenceEngine.Slices.Fetch;
 
@@ -12,10 +14,12 @@ namespace IntelligenceEngine.Slices.Bypass;
 public sealed class CaptchaBypassSlice : IBypassSlice
 {
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly CaptchaConfig _captchaConfig;
 
-    public CaptchaBypassSlice(IHttpClientFactory httpClientFactory)
+    public CaptchaBypassSlice(IHttpClientFactory httpClientFactory, CaptchaConfig captchaConfig)
     {
         _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
+        _captchaConfig = captchaConfig ?? throw new ArgumentNullException(nameof(captchaConfig));
     }
 
     public async Task<BypassResult> ExecuteAsync(
@@ -43,10 +47,17 @@ public sealed class CaptchaBypassSlice : IBypassSlice
 
         var client = _httpClientFactory.CreateClient("captcha");
 
+        // Apply timeout from CaptchaConfig
+        client.Timeout = TimeSpan.FromMilliseconds(_captchaConfig.TimeoutMs);
+
+        // Parse sitekey from HTML data-sitekey attribute, fall back to empty string
+        var sitekey = ParseSiteKey(fetchResult.Html);
+
         var payload = new
         {
-            sitekey = "",
-            url = fetchResult.ResponseUrl
+            sitekey = sitekey,
+            url = fetchResult.ResponseUrl,
+            apikey = _captchaConfig.ApiKey
         };
 
         using var response = await client.PostAsJsonAsync(config.EndpointUrl, payload, cancellationToken);
@@ -67,5 +78,11 @@ public sealed class CaptchaBypassSlice : IBypassSlice
     {
         return html.Contains("captcha", StringComparison.OrdinalIgnoreCase)
             || html.Contains("cf-challenge", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ParseSiteKey(string html)
+    {
+        var match = Regex.Match(html, @"data-sitekey=""([^""]+)""", RegexOptions.IgnoreCase);
+        return match.Success ? match.Groups[1].Value : string.Empty;
     }
 }
