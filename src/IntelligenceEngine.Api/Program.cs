@@ -38,6 +38,9 @@ if (isTestingEnv)
         SearXng = engineConfig.SearXng,
         Crawl = engineConfig.Crawl,
         Fetch = engineConfig.Fetch,
+        Playwright = engineConfig.Playwright,
+        SearchMode = engineConfig.SearchMode,
+        DeepThink = engineConfig.DeepThink,
     };
 }
 
@@ -54,6 +57,15 @@ builder.Services.AddSingleton(engineConfig.Crawl);
 
 // Register Fetch config so fetch slices can get it via DI
 builder.Services.AddSingleton(engineConfig.Fetch);
+
+// Register Playwright config so PlaywrightFetchSlice can get it via DI
+builder.Services.AddSingleton(engineConfig.Playwright);
+
+// Register SearchMode config so DeepSearchSlice can get it via DI
+builder.Services.AddSingleton(engineConfig.SearchMode);
+
+// Register DeepThink config so DeepThinkSlice can get it via DI
+builder.Services.AddSingleton(engineConfig.DeepThink);
 
 // Register pipeline
 builder.Services.AddIntelligencePipeline();

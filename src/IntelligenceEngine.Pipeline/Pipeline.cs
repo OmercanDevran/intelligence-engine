@@ -25,6 +25,9 @@ public sealed class Pipeline : IPipeline
     private readonly IExtractSlice _extractSlice;
     private readonly IEnrichSlice _enrichSlice;
     private readonly IStoreSlice _storeSlice;
+    private readonly IDeepSearchSlice? _deepSearchSlice;
+    private readonly IDeepThinkSlice? _deepThinkSlice;
+
     private static readonly Random _rng = new();
 
     // Per-domain last-fetch timestamps for rate limiting
@@ -47,7 +50,9 @@ public sealed class Pipeline : IPipeline
         IBypassSlice bypassSlice,
         IExtractSlice extractSlice,
         IEnrichSlice enrichSlice,
-        IStoreSlice storeSlice)
+        IStoreSlice storeSlice,
+        IDeepSearchSlice? deepSearchSlice = null,
+        IDeepThinkSlice? deepThinkSlice = null)
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _crawlConfig = crawlConfig ?? throw new ArgumentNullException(nameof(crawlConfig));
@@ -58,6 +63,8 @@ public sealed class Pipeline : IPipeline
         _extractSlice = extractSlice ?? throw new ArgumentNullException(nameof(extractSlice));
         _enrichSlice = enrichSlice ?? throw new ArgumentNullException(nameof(enrichSlice));
         _storeSlice = storeSlice ?? throw new ArgumentNullException(nameof(storeSlice));
+        _deepSearchSlice = deepSearchSlice;
+        _deepThinkSlice = deepThinkSlice;
     }
 
     /// <inheritdoc />
@@ -92,13 +99,29 @@ public sealed class Pipeline : IPipeline
 
                 case "fetch":
                     var canonicalQuery = intentResult?.CanonicalQuery ?? query;
-                    var fetchUrl = string.Equals(_config.FetchProvider, "searxng", StringComparison.OrdinalIgnoreCase)
-                        ? canonicalQuery                      // SearXngFetchSlice builds the URL internally
-                        : BuildSearchUrl(canonicalQuery);     // other providers expect a full URL
-                    var fetchConfig = new FetchSliceConfig(
-                        Url: fetchUrl,
-                        Provider: _config.FetchProvider);
-                    fetchResult = await _fetchSlice.ExecuteAsync(fetchConfig, cancellationToken);
+                    var isDeepSearch = string.Equals(_config.FetchProvider, "deep-search", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(_config.SearchMode.Mode, "deep-search", StringComparison.OrdinalIgnoreCase);
+                    var isDeepThink = string.Equals(_config.FetchProvider, "deep-think", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(_config.SearchMode.Mode, "deep-think", StringComparison.OrdinalIgnoreCase);
+
+                    if (isDeepThink && _deepThinkSlice is not null)
+                    {
+                        fetchResult = await _deepThinkSlice.ExecuteAsync(canonicalQuery, cancellationToken);
+                    }
+                    else if (isDeepSearch && _deepSearchSlice is not null)
+                    {
+                        fetchResult = await _deepSearchSlice.ExecuteAsync(canonicalQuery, cancellationToken);
+                    }
+                    else
+                    {
+                        var fetchUrl = string.Equals(_config.FetchProvider, "searxng", StringComparison.OrdinalIgnoreCase)
+                            ? canonicalQuery                      // SearXngFetchSlice builds the URL internally
+                            : BuildSearchUrl(canonicalQuery);     // other providers expect a full URL
+                        var fetchConfig = new FetchSliceConfig(
+                            Url: fetchUrl,
+                            Provider: _config.FetchProvider);
+                        fetchResult = await _fetchSlice.ExecuteAsync(fetchConfig, cancellationToken);
+                    }
                     context.Items["fetch"] = fetchResult;
                     break;
 

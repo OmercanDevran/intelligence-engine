@@ -38,4 +38,7 @@ public sealed class EngineConfig
     public SearXngConfig SearXng { get; init; } = new();
     public CrawlConfig Crawl { get; init; } = new();
     public FetchConfig Fetch { get; init; } = new();
+    public PlaywrightConfig Playwright { get; init; } = new();
+    public SearchModeConfig SearchMode { get; init; } = new();
+    public DeepThinkConfig DeepThink { get; init; } = new();
 }
