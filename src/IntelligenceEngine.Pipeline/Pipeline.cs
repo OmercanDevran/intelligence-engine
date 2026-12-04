@@ -27,6 +27,7 @@ public sealed class Pipeline : IPipeline
     private readonly IStoreSlice _storeSlice;
     private readonly IDeepSearchSlice? _deepSearchSlice;
     private readonly IDeepThinkSlice? _deepThinkSlice;
+    private readonly IFetchSlice _pageFetchSlice;
 
     private static readonly Random _rng = new();
 
@@ -52,7 +53,8 @@ public sealed class Pipeline : IPipeline
         IEnrichSlice enrichSlice,
         IStoreSlice storeSlice,
         IDeepSearchSlice? deepSearchSlice = null,
-        IDeepThinkSlice? deepThinkSlice = null)
+        IDeepThinkSlice? deepThinkSlice = null,
+        IFetchSlice? pageFetchSlice = null)
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _crawlConfig = crawlConfig ?? throw new ArgumentNullException(nameof(crawlConfig));
@@ -65,6 +67,7 @@ public sealed class Pipeline : IPipeline
         _storeSlice = storeSlice ?? throw new ArgumentNullException(nameof(storeSlice));
         _deepSearchSlice = deepSearchSlice;
         _deepThinkSlice = deepThinkSlice;
+        _pageFetchSlice = pageFetchSlice ?? _fetchSlice;
     }
 
     /// <inheritdoc />
@@ -83,9 +86,10 @@ public sealed class Pipeline : IPipeline
         FetchResult? fetchResult = null;
         BypassResult? bypassResult = null;
         ExtractResult? extractResult = null;
+        var shouldStore = false;
         Asset asset = new Asset { Provider = "pipeline", ExternalId = query };
 
-        // Run stages in configured order
+        // Run stages in configured order (store deferred until after BFS crawl when MaxDepth >= 1)
         foreach (var stage in _config.Pipeline)
         {
             switch (stage.ToLowerInvariant())
@@ -212,11 +216,15 @@ public sealed class Pipeline : IPipeline
                     break;
 
                 case "store":
-                    if (string.IsNullOrWhiteSpace(asset.Title))
-                        asset = asset with { Title = intentResult?.CanonicalQuery ?? query };
-                    var storeResult = await _storeSlice.ExecuteAsync(asset, cancellationToken);
-                    context.Items["store"] = storeResult;
-                    asset = storeResult.Asset;
+                    shouldStore = true;
+                    if (_crawlConfig.MaxDepth < 1)
+                    {
+                        if (string.IsNullOrWhiteSpace(asset.Title))
+                            asset = asset with { Title = intentResult?.CanonicalQuery ?? query };
+                        var storeResult = await _storeSlice.ExecuteAsync(asset, cancellationToken);
+                        context.Items["store"] = storeResult;
+                        asset = storeResult.Asset;
+                    }
                     break;
 
                 default:
@@ -233,6 +241,10 @@ public sealed class Pipeline : IPipeline
 
             // All URLs fetched (seed + BFS), in order, for SourceRecord building
             var fetchedUrls = new List<string> { seedUrl };
+            var mediaAcc = asset.Media.ToList();
+            var linkAcc = asset.Links.ToList();
+            var seenMediaUrls = new HashSet<string>(mediaAcc.Select(m => m.Url), StringComparer.OrdinalIgnoreCase);
+            var seenLinkUrls = new HashSet<string>(linkAcc.Select(l => l.Href), StringComparer.OrdinalIgnoreCase);
 
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { seedUrl };
             var currentFrontier = ExtractLinks(seedHtml, _crawlConfig.FollowDomains)
@@ -288,8 +300,10 @@ public sealed class Pipeline : IPipeline
                     FetchResult? bfsFetch = null;
                     try
                     {
-                        var bfsFetchConfig = new FetchSliceConfig(Url: url, Provider: _config.FetchProvider);
-                        bfsFetch = await _fetchSlice.ExecuteAsync(bfsFetchConfig, cancellationToken);
+                        using var pageCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        pageCts.CancelAfter(TimeSpan.FromSeconds(8));
+                        var bfsFetchConfig = new FetchSliceConfig(Url: url, Provider: _pageFetchSlice == _fetchSlice ? _config.FetchProvider : "http-direct");
+                        bfsFetch = await _pageFetchSlice.ExecuteAsync(bfsFetchConfig, pageCts.Token);
                     }
                     catch
                     {
@@ -313,25 +327,44 @@ public sealed class Pipeline : IPipeline
                         ? (await _htmlToMarkdown.ExecuteAsync(bfsHtml, cancellationToken)).Markdown
                         : bfsHtml;
 
-                    try
+                    ExtractResult? bfsExtract = null;
+                    if (!string.IsNullOrWhiteSpace(bfsContent) && bfsContent.Length >= 80)
                     {
-                        var bfsExtract = await _extractSlice.ExecuteAsync(bfsContent, cancellationToken);
-                        if (bfsExtract?.Data is not null)
+                        try
                         {
-                            var root = bfsExtract.Data.RootElement;
-                            // Merge: only fill fields not already populated on the asset
-                            if (string.IsNullOrWhiteSpace(asset.Title) &&
-                                root.TryGetProperty("title", out var t) &&
-                                t.GetString() is { } bfsTitle && !string.IsNullOrWhiteSpace(bfsTitle))
-                                asset = asset with { Title = bfsTitle };
+                            using var extractCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                            extractCts.CancelAfter(TimeSpan.FromSeconds(12));
+                            bfsExtract = await _extractSlice.ExecuteAsync(bfsContent, extractCts.Token);
+                            if (bfsExtract?.Data is not null)
+                            {
+                                var root = bfsExtract.Data.RootElement;
+                                if (string.IsNullOrWhiteSpace(asset.Title) &&
+                                    root.TryGetProperty("title", out var t) &&
+                                    t.GetString() is { } bfsTitle && !string.IsNullOrWhiteSpace(bfsTitle))
+                                    asset = asset with { Title = bfsTitle };
 
-                            if (string.IsNullOrWhiteSpace(asset.Description) &&
-                                root.TryGetProperty("summary", out var s) &&
-                                s.GetString() is { } bfsDesc && !string.IsNullOrWhiteSpace(bfsDesc))
-                                asset = asset with { Description = bfsDesc };
+                                if (root.TryGetProperty("summary", out var s) &&
+                                    s.GetString() is { } bfsDesc && !string.IsNullOrWhiteSpace(bfsDesc) &&
+                                    (string.IsNullOrWhiteSpace(asset.Description) || bfsDesc.Length > asset.Description.Length + 30))
+                                    asset = asset with { Description = bfsDesc };
+
+                                asset = asset with { RawMetadata = MergeRawMetadata(asset.RawMetadata, bfsExtract.Data) };
+                            }
                         }
+                        catch { /* ignore extract failure */ }
                     }
-                    catch { /* ignore extract failure */ }
+
+                    var (bfsMedia, bfsLinks) = ExtractMediaAndLinks(asset.Id, bfsHtml, bfsExtract);
+                    foreach (var m in bfsMedia)
+                    {
+                        if (mediaAcc.Count < 16 && seenMediaUrls.Add(m.Url))
+                            mediaAcc.Add(m with { SortOrder = mediaAcc.Count });
+                    }
+                    foreach (var l in bfsLinks)
+                    {
+                        if (linkAcc.Count < 16 && seenLinkUrls.Add(l.Href))
+                            linkAcc.Add(l);
+                    }
 
                     // Collect links for the next depth level
                     if (depth < _crawlConfig.MaxDepth)
@@ -352,7 +385,21 @@ public sealed class Pipeline : IPipeline
                 })
                 .ToList();
 
-            asset = asset with { Sources = sources };
+            asset = asset with
+            {
+                Media = mediaAcc,
+                Links = linkAcc,
+                Sources = sources
+            };
+
+            if (shouldStore)
+            {
+                if (string.IsNullOrWhiteSpace(asset.Title))
+                    asset = asset with { Title = intentResult?.CanonicalQuery ?? query };
+                var storeResult = await _storeSlice.ExecuteAsync(asset, cancellationToken);
+                context.Items["store"] = storeResult;
+                asset = storeResult.Asset;
+            }
         }
 
         if (string.IsNullOrWhiteSpace(asset.Title))
@@ -543,8 +590,63 @@ public sealed class Pipeline : IPipeline
     private static bool IsHttpUrl(string? value) =>
         !string.IsNullOrWhiteSpace(value) &&
         Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) &&
+        !string.IsNullOrWhiteSpace(uri.Host) &&
         (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
          uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase));
+
+    private static JsonDocument MergeRawMetadata(JsonDocument? existing, JsonDocument incoming)
+    {
+        if (existing is null)
+            return JsonDocument.Parse(incoming.RootElement.GetRawText());
+
+        var merged = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        if (existing.RootElement.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var p in existing.RootElement.EnumerateObject())
+                merged[p.Name] = p.Value.Clone();
+        }
+
+        if (incoming.RootElement.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var p in incoming.RootElement.EnumerateObject())
+            {
+                if (p.Name.Equals("facts", StringComparison.OrdinalIgnoreCase) &&
+                    p.Value.ValueKind == JsonValueKind.Object &&
+                    merged.TryGetValue("facts", out var existingFacts) &&
+                    existingFacts.ValueKind == JsonValueKind.Object)
+                {
+                    var factDict = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var ef in existingFacts.EnumerateObject())
+                        factDict[ef.Name] = ef.Value.Clone();
+                    foreach (var nf in p.Value.EnumerateObject())
+                    {
+                        if (!factDict.ContainsKey(nf.Name) && nf.Value.ValueKind != JsonValueKind.Null)
+                            factDict[nf.Name] = nf.Value.Clone();
+                    }
+                    merged["facts"] = JsonSerializer.SerializeToElement(factDict);
+                }
+                else if (p.Name.Equals("tags", StringComparison.OrdinalIgnoreCase) &&
+                         p.Value.ValueKind == JsonValueKind.Array &&
+                         merged.TryGetValue("tags", out var existingTags) &&
+                         existingTags.ValueKind == JsonValueKind.Array)
+                {
+                    var tags = existingTags.EnumerateArray()
+                        .Concat(p.Value.EnumerateArray())
+                        .Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() : null)
+                        .Where(s => !string.IsNullOrWhiteSpace(s))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    merged["tags"] = JsonSerializer.SerializeToElement(tags);
+                }
+                else if (!merged.ContainsKey(p.Name) || merged[p.Name].ValueKind == JsonValueKind.Null)
+                {
+                    merged[p.Name] = p.Value.Clone();
+                }
+            }
+        }
+
+        return JsonDocument.Parse(JsonSerializer.Serialize(merged));
+    }
 
     private static bool TryGetFirstSearchSnippet(string rawContent, out string snippet)
     {
@@ -586,25 +688,48 @@ public sealed class Pipeline : IPipeline
     }
 
     /// <summary>
-    /// Extracts absolute http(s) links from HTML, filtered by FollowDomains if non-empty.
+    /// Extracts absolute http(s) links from HTML anchors or SearXNG/DeepSearch JSON results,
+    /// filtered by FollowDomains if non-empty.
     /// </summary>
-    private static List<string> ExtractLinks(string html, string[] followDomains)
+    private static List<string> ExtractLinks(string htmlOrJson, string[] followDomains)
     {
         var links = new List<string>();
-        foreach (Match match in HrefRegex.Matches(html))
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAdd(string? rawUrl)
         {
-            var url = match.Groups[1].Value;
+            if (!IsHttpUrl(rawUrl))
+                return;
+            var uri = new Uri(rawUrl!.Trim(), UriKind.Absolute);
             if (followDomains.Length > 0)
             {
-                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
-                    continue;
                 var host = uri.Host;
                 if (!followDomains.Any(d => host.Equals(d, StringComparison.OrdinalIgnoreCase)
                                          || host.EndsWith("." + d, StringComparison.OrdinalIgnoreCase)))
-                    continue;
+                    return;
             }
-            links.Add(url);
+            if (seen.Add(uri.AbsoluteUri))
+                links.Add(uri.AbsoluteUri);
         }
+
+        var trimmed = htmlOrJson?.TrimStart() ?? string.Empty;
+        if (trimmed.StartsWith('{'))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(trimmed);
+                if (doc.RootElement.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in results.EnumerateArray())
+                        TryAdd(GetStringProp(item, "url"));
+                }
+            }
+            catch (JsonException) { }
+        }
+
+        foreach (Match match in HrefRegex.Matches(htmlOrJson ?? string.Empty))
+            TryAdd(match.Groups[1].Value);
+
         return links;
     }
 

@@ -36,6 +36,9 @@ public sealed class SearXngFetchSlice : IFetchSlice
                          $"&format={format}" +
                          $"&categories={categories}" +
                          $"&language={language}" +
+                         (!string.IsNullOrWhiteSpace(_config.Engines)
+                             ? $"&engines={Uri.EscapeDataString(_config.Engines)}"
+                             : string.Empty) +
                          (_config.SafeSearch.HasValue ? $"&safesearch={_config.SafeSearch.Value}" : string.Empty);
 
         using var response = await _httpClient.GetAsync(requestUrl, cancellationToken);

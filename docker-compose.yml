@@ -27,10 +27,20 @@ services:
       - IntelligenceEngine__SearXng__Format=json
       - IntelligenceEngine__SearXng__Categories=general
       - IntelligenceEngine__SearXng__Language=auto
+      - IntelligenceEngine__SearXng__Engines=${IE_SEARXNG_ENGINES:-bing,yahoo,yandex,wikipedia}
       - IntelligenceEngine__SearXng__SafeSearch=${IE_SEARXNG_SAFESEARCH:-0}
+      - IntelligenceEngine__SearchMode__Mode=${IE_SEARCH_MODE:-deep-search}
+      - IntelligenceEngine__SearchMode__SubQueryCount=${IE_SUB_QUERY_COUNT:-2}
+      - IntelligenceEngine__SearchMode__MaxSourcesPerSubQuery=${IE_MAX_SOURCES_PER_SUBQUERY:-5}
+      - IntelligenceEngine__Crawl__MaxDepth=${IE_CRAWL_MAX_DEPTH:-1}
+      - IntelligenceEngine__Crawl__MaxUrlsPerDepth=${IE_CRAWL_MAX_URLS_PER_DEPTH:-4}
+      - IntelligenceEngine__Crawl__MaxTotalUrls=${IE_CRAWL_MAX_TOTAL_URLS:-5}
+      - IntelligenceEngine__Fetch__MinDelayMs=100
+      - IntelligenceEngine__Fetch__MaxDelayMs=250
+      - IntelligenceEngine__Fetch__PerDomainRateLimitMs=250
       - IntelligenceEngine__Llm__BaseUrl=${IE_LLM_BASE_URL:-http://host.docker.internal:20128/v1}
       - IntelligenceEngine__Llm__ApiKey=${IE_LLM_API_KEY:-}
-      - IntelligenceEngine__Llm__Model=${IE_LLM_MODEL:-antigravity/gemini-4-hydrogen-sonar}
+      - IntelligenceEngine__Llm__Model=${IE_LLM_MODEL:-auto/best-fast}
       - IntelligenceEngine__Llm__MaxTokens=${IE_LLM_MAX_TOKENS:-2048}
       - IntelligenceEngine__Llm__AllowGenerated=${IE_LLM_ALLOW_GENERATED:-false}
     volumes:

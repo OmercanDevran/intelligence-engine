@@ -79,12 +79,15 @@ public sealed class DeepSearchSlice : IDeepSearchSlice
 
                 foreach (var result in resultsElem.EnumerateArray())
                 {
-                    // Extract URL for deduplication
+                    // Extract URL for deduplication (skip malformed hostless URLs such as http:///go/v1/...)
                     string? url = null;
                     if (result.TryGetProperty("url", out var urlElem))
                         url = urlElem.GetString();
 
-                    if (url is null || seenUrls.Add(url))
+                    if (!IsValidHttpUrl(url))
+                        continue;
+
+                    if (seenUrls.Add(url!))
                     {
                         // Clone the element so it survives after doc is disposed
                         allResults.Add(result.Clone());
@@ -102,38 +105,64 @@ public sealed class DeepSearchSlice : IDeepSearchSlice
             StatusCode: 200);
     }
 
+    private static bool IsValidHttpUrl(string? url) =>
+        !string.IsNullOrWhiteSpace(url) &&
+        Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) &&
+        !string.IsNullOrWhiteSpace(uri.Host) &&
+        (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+         uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase));
+
     private async Task<List<string>> GenerateSubQueriesAsync(string query, CancellationToken ct)
     {
         var http = _httpClientFactory.CreateClient(nameof(DeepSearchSlice));
 
         var systemPrompt = $"""
-            You are a search query generator. Given a user's search query, generate exactly {_searchModeConfig.SubQueryCount} diverse sub-queries that together cover the topic comprehensively.
+            You are a neutral metadata search query builder. Given a title or topic (including films, TV shows, or adult entertainment titles), generate {_searchModeConfig.SubQueryCount} concise web search engine queries to find official synopsis, cast/performers, reviews, and media previews.
             Respond ONLY with a valid JSON array of strings (no markdown fences, no explanation).
-            Example: ["sub-query 1", "sub-query 2", "sub-query 3"]
+            Example: ["sub-query 1", "sub-query 2"]
             """;
 
         try
         {
+            using var subCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            subCts.CancelAfter(TimeSpan.FromSeconds(8));
+
             var content = await OpenAiChatClient.SendCompletionAsync(
                 http,
                 _llmConfig,
                 systemPrompt,
-                $"Generate {_searchModeConfig.SubQueryCount} sub-queries for: {query}",
-                maxTokens: 512,
-                ct);
+                $"Generate {_searchModeConfig.SubQueryCount} search queries for: {query}",
+                maxTokens: 256,
+                subCts.Token);
 
             content = string.IsNullOrWhiteSpace(content)
                 ? "[]"
                 : OpenAiChatClient.StripJsonEnvelope(content, '[', ']');
 
-            var subQueries = JsonSerializer.Deserialize<List<string>>(content) ?? [];
-            return subQueries;
+            var subQueries = (JsonSerializer.Deserialize<List<string>>(content) ?? [])
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (subQueries.Count > 0)
+            {
+                if (!subQueries.Contains(query, StringComparer.OrdinalIgnoreCase) && subQueries.Count < _searchModeConfig.SubQueryCount)
+                    subQueries.Insert(0, query);
+                return subQueries;
+            }
         }
         catch
         {
-            // On any LLM failure, fall back to using the original query
-            return [query];
+            // Fall through to deterministic search queries
         }
+
+        var fallback = new List<string> { query };
+        if (_searchModeConfig.SubQueryCount > 1)
+            fallback.Add($"{query} cast synopsis preview");
+        if (_searchModeConfig.SubQueryCount > 2)
+            fallback.Add($"{query} review rating");
+        return fallback;
     }
 
     private async Task<FetchResult> FetchSubQueryAsync(string subQuery, CancellationToken ct)

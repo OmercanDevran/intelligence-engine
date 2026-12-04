@@ -19,4 +19,7 @@ public sealed class SearXngConfig
 
     /// <summary>Optional SearXNG safe search level (0 = none, 1 = moderate, 2 = strict).</summary>
     public int? SafeSearch { get; init; }
+
+    /// <summary>Optional comma-separated list of SearXNG engines (e.g. "bing,yahoo,yandex,wikipedia").</summary>
+    public string Engines { get; init; } = string.Empty;
 }

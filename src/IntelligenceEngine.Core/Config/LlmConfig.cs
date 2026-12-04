@@ -12,9 +12,9 @@ public sealed class LlmConfig
     public string BaseUrl { get; init; } = "http://127.0.0.1:20128/v1";
 
     /// <summary>
-    /// Model ID to use. Example: "antigravity/gemini-4-hydrogen-sonar".
+    /// Model ID to use. Example: "auto/best-fast".
     /// </summary>
-    public string Model { get; init; } = "antigravity/gemini-4-hydrogen-sonar";
+    public string Model { get; init; } = "auto/best-fast";
 
     /// <summary>
     /// API key. Leave empty to read from OMNIROUTE_API_KEY environment variable.

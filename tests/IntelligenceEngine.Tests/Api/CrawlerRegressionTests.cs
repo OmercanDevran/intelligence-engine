@@ -306,4 +306,133 @@ public sealed class CrawlerRegressionTests
         Assert.NotNull(adultList);
         Assert.Contains(adultList, a => a.Id == asset.Id && a.AssetType == "adult");
     }
+
+    [Fact]
+    public async Task DeepSearch_WithBfsCrawl_UsesDirectPageFetcher_SkipsMalformedUrls_AndMergesFactsAndMedia()
+    {
+        var requestedUrls = new List<string>();
+        var handler = new CapturingHttpHandler((req, body) =>
+        {
+            var url = req.RequestUri!.ToString();
+            requestedUrls.Add(url);
+
+            if (url.Contains("/v1/chat/completions", StringComparison.Ordinal))
+            {
+                // Sub-query generation vs extract calls
+                if (body is not null && body.Contains("sub-queries", StringComparison.OrdinalIgnoreCase)
+                    || body?.Contains("search queries", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""
+                            {"choices":[{"message":{"content":"[\"Studio Movie 2025\", \"Studio Movie 2025 cast review\"]"}}]}
+                            """, Encoding.UTF8, "application/json")
+                    };
+                }
+
+                if (body is not null && body.Contains("deep runtime data", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""
+                            {"choices":[{"message":{"content":"{\"title\":\"Studio Movie\",\"summary\":\"Full deep synopsis extracted from crawled studio page with cast details.\",\"year\":2025,\"type\":\"movie\",\"isAdult\":false,\"tags\":[\"sci-fi\",\"deep\"],\"facts\":{\"director\":\"Alex Vance\",\"runtime\":\"118 min\"},\"confidence\":0.95}"}}]}
+                            """, Encoding.UTF8, "application/json")
+                    };
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {"choices":[{"message":{"content":"{\"title\":\"Studio Movie\",\"summary\":\"Short search snippet.\",\"year\":2025,\"type\":\"movie\",\"isAdult\":false,\"tags\":[\"sci-fi\"],\"facts\":{\"imdbRating\":\"8.1\"},\"confidence\":0.8}"}}]}
+                        """, Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (url.StartsWith("http://searxng.local/search", StringComparison.Ordinal))
+            {
+                Assert.Contains("engines=bing%2Cyahoo", url);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {
+                          "results": [
+                            {
+                              "title": "Malformed Brave Entry",
+                              "url": "http:///go/v1/broken",
+                              "content": "Broken redirect"
+                            },
+                            {
+                              "title": "Studio Official Page",
+                              "url": "https://studio.example/movies/studio-movie",
+                              "content": "Official entry snippet",
+                              "img_src": "https://cdn.example/search-thumb.jpg"
+                            }
+                          ]
+                        }
+                        """, Encoding.UTF8, "application/json")
+                };
+            }
+
+            // Direct HTTP page fetch during BFS
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    <html>
+                    <head><meta property="og:image" content="https://cdn.example/studio-poster.jpg" /></head>
+                    <body>
+                      <main>This is deep runtime data for Studio Movie (2025) directed by Alex Vance featuring rich cast info and 118 min runtime.</main>
+                      <a href="https://imdb.example/title/tt9999">IMDb</a>
+                    </body>
+                    </html>
+                    """, Encoding.UTF8, "text/html")
+            };
+        });
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IHttpClientFactory>(new FixedHttpClientFactory(new HttpClient(handler)));
+        services.AddTransient(_ => new HttpClient(handler));
+        services.AddSingleton(new LlmConfig { BaseUrl = "https://llm.local/v1", ApiKey = "test-key", Model = "auto/best-fast" });
+        services.AddSingleton(new SearXngConfig
+        {
+            BaseUrl = "http://searxng.local",
+            Format = "json",
+            Categories = "general",
+            Language = "auto",
+            Engines = "bing,yahoo",
+            SafeSearch = 0
+        });
+        services.AddSingleton(new SearchModeConfig { Mode = "deep-search", SubQueryCount = 2 });
+        services.AddSingleton(new CrawlConfig { MaxDepth = 1, MaxUrlsPerDepth = 3, MaxTotalUrls = 4 });
+        services.AddSingleton(new FetchConfig { MinDelayMs = 0, MaxDelayMs = 0, PerDomainRateLimitMs = 0 });
+        services.AddDbContext<AssetDbContext>(o => o.UseInMemoryDatabase(Guid.NewGuid().ToString()));
+        services.AddIntelligencePipeline();
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<IPipelineBuilder>().Build(new EngineConfig
+        {
+            Pipeline = ["fetch", "bypass", "extract", "enrich", "store"],
+            IntentProvider = "keyword",
+            FetchProvider = "searxng",
+            BypassProvider = "none",
+            ExtractProvider = "llm",
+            EnrichProvider = "tmdb-stub",
+            StoreProvider = "inmemory",
+            SearchMode = new SearchModeConfig { Mode = "deep-search", SubQueryCount = 2 },
+            Crawl = new CrawlConfig { MaxDepth = 1, MaxUrlsPerDepth = 3, MaxTotalUrls = 4 },
+            Fetch = new FetchConfig { MinDelayMs = 0, MaxDelayMs = 0, PerDomainRateLimitMs = 0 }
+        });
+
+        var asset = await pipeline.RunAsync("Studio Movie 2025");
+
+        // Must have called the studio URL via HTTP direct fetch, never re-sent it as a SearXNG search query
+        Assert.Contains(requestedUrls, u => u == "https://studio.example/movies/studio-movie");
+        Assert.DoesNotContain(requestedUrls, u => u.Contains("searxng.local/search") && u.Contains("studio.example"));
+        Assert.DoesNotContain(asset.Links, l => l.Href.Contains("/go/v1/broken", StringComparison.Ordinal));
+        Assert.Contains(asset.Sources, s => s.SourceUrl == "https://studio.example/movies/studio-movie");
+        Assert.Contains(asset.Media, m => m.Url == "https://cdn.example/studio-poster.jpg");
+        Assert.NotNull(asset.RawMetadata);
+        var facts = asset.RawMetadata!.RootElement.GetProperty("facts");
+        Assert.Equal("8.1", facts.GetProperty("imdbRating").GetString());
+        Assert.Equal("Alex Vance", facts.GetProperty("director").GetString());
+    }
 }

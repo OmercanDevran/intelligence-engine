@@ -56,6 +56,20 @@ public sealed class PipelineBuilder : IPipelineBuilder
         var crawlConfig = config.Crawl ?? new IntelligenceEngine.Core.Config.CrawlConfig();
         var fetchConfig = config.Fetch ?? new IntelligenceEngine.Core.Config.FetchConfig();
 
+        // Resolve a direct page fetcher for BFS link crawling when the primary provider is a search engine.
+        IFetchSlice? pageFetchSlice = null;
+        if (string.Equals(fetchProvider, "searxng", StringComparison.OrdinalIgnoreCase) && crawlConfig.MaxDepth >= 1)
+        {
+            try
+            {
+                pageFetchSlice = ResolveSlice<IFetchSlice>("http-direct");
+            }
+            catch
+            {
+                pageFetchSlice = null;
+            }
+        }
+
         // Resolve IDeepSearchSlice when deep-search mode is active
         IDeepSearchSlice? deepSearchSlice = null;
         var isDeepSearch = string.Equals(config.FetchProvider, "deep-search", StringComparison.OrdinalIgnoreCase)
@@ -74,7 +88,7 @@ public sealed class PipelineBuilder : IPipelineBuilder
             deepThinkSlice = ActivatorUtilities.CreateInstance<DeepThinkSlice>(_serviceProvider);
         }
 
-        return new Pipeline(config, crawlConfig, fetchConfig, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice, deepSearchSlice, deepThinkSlice);
+        return new Pipeline(config, crawlConfig, fetchConfig, intentSlice, fetchSlice, bypassSlice, extractSlice, enrichSlice, storeSlice, deepSearchSlice, deepThinkSlice, pageFetchSlice);
     }
 
     /// <summary>
