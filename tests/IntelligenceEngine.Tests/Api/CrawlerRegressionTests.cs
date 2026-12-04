@@ -435,4 +435,125 @@ public sealed class CrawlerRegressionTests
         Assert.Equal("8.1", facts.GetProperty("imdbRating").GetString());
         Assert.Equal("Alex Vance", facts.GetProperty("director").GetString());
     }
+
+    [Fact]
+    public async Task DeepSearch_FiltersOffTopicSearchHitsAndWikipediaDisambiguationCollisions_BeforeExtractAndLinks()
+    {
+        var fetchedUrls = new List<string>();
+        var llmExtractPrompts = new List<string>();
+
+        var handler = new CapturingHttpHandler((req, _) =>
+        {
+            var url = req.RequestUri!.ToString();
+            fetchedUrls.Add(url);
+
+            if (url.StartsWith("https://llm.local/v1/", StringComparison.Ordinal))
+            {
+                var body = req.Content is null ? string.Empty : req.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                if (body.Contains("search query builder", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"choices":[{"message":{"content":"[\"\\\"I Let Him Grope Me At Work\\\" Cum 4K\"]"}}]}""", Encoding.UTF8, "application/json")
+                    };
+                }
+
+                llmExtractPrompts.Add(body);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"choices":[{"message":{"content":"{\"title\":\"I Let Him Grope Me At Work\",\"summary\":\"Official Cum 4K scene featuring Alyssa Pure.\",\"year\":2026,\"type\":\"adult\",\"isAdult\":true,\"facts\":{\"studio\":\"Cum 4K\"}}"}}]}""", Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (url.StartsWith("http://searxng.local/search", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {
+                          "results": [
+                            {
+                              "title": "Instagram",
+                              "url": "https://www.instagram.com/",
+                              "content": "Create an account or log in to Instagram."
+                            },
+                            {
+                              "title": "East of Eden Netflix Review",
+                              "url": "https://www.rogerebert.com/reviews/east-of-eden-netflix-tv-review-2026",
+                              "content": "Florence Pugh stars in East of Eden on Netflix."
+                            },
+                            {
+                              "title": "Ï - Wikipedia",
+                              "url": "https://de.m.wikipedia.org/wiki/%C3%8F",
+                              "content": "German Wikipedia article about the letter Ï."
+                            },
+                            {
+                              "title": "Cum 4K - Alyssa Pure - I Let Him Grope Me At Work",
+                              "url": "https://cum4k.example/video/i-let-him-grope-me-at-work",
+                              "content": "Official Cum 4K scene release featuring Alyssa Pure.",
+                              "img_src": "https://cdn.example/grope-thumb.jpg"
+                            },
+                            {
+                              "title": "Cum 4K Scene Cover",
+                              "url": "https://javstore.net/999-random.html",
+                              "content": "Cum 4K Scene Cover",
+                              "img_src": "https://pics.dmm.co.jp/mono/movie/adult/1star561/1star561pl.jpg"
+                            }
+                          ]
+                        }
+                        """, Encoding.UTF8, "application/json")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    <html><body><main>Official Cum 4K scene release I Let Him Grope Me At Work starring Alyssa Pure.</main></body></html>
+                    """, Encoding.UTF8, "text/html")
+            };
+        });
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IHttpClientFactory>(new FixedHttpClientFactory(new HttpClient(handler)));
+        services.AddTransient(_ => new HttpClient(handler));
+        services.AddSingleton(new LlmConfig { BaseUrl = "https://llm.local/v1", ApiKey = "test-key", Model = "auto/best-fast" });
+        services.AddSingleton(new SearXngConfig
+        {
+            BaseUrl = "http://searxng.local",
+            Format = "json",
+            Categories = "general",
+            Language = "en",
+            Engines = "bing,yahoo",
+            SafeSearch = 0
+        });
+        services.AddSingleton(new SearchModeConfig { Mode = "deep-search", SubQueryCount = 2 });
+        services.AddSingleton(new CrawlConfig { MaxDepth = 1, MaxUrlsPerDepth = 4, MaxTotalUrls = 5 });
+        services.AddSingleton(new FetchConfig { MinDelayMs = 0, MaxDelayMs = 0, PerDomainRateLimitMs = 0 });
+        services.AddDbContext<AssetDbContext>(o => o.UseInMemoryDatabase(Guid.NewGuid().ToString()));
+        services.AddIntelligencePipeline();
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<IPipelineBuilder>().Build(new EngineConfig
+        {
+            Pipeline = ["fetch", "bypass", "extract", "enrich", "store"],
+            IntentProvider = "keyword",
+            FetchProvider = "searxng",
+            BypassProvider = "none",
+            ExtractProvider = "llm",
+            EnrichProvider = "tmdb-stub",
+            StoreProvider = "inmemory",
+            SearchMode = new SearchModeConfig { Mode = "deep-search", SubQueryCount = 2 },
+            Crawl = new CrawlConfig { MaxDepth = 1, MaxUrlsPerDepth = 4, MaxTotalUrls = 5 },
+            Fetch = new FetchConfig { MinDelayMs = 0, MaxDelayMs = 0, PerDomainRateLimitMs = 0 }
+        });
+
+        var asset = await pipeline.RunAsync("\"I Let Him Grope Me At Work\" Cum 4K");
+
+        Assert.Contains(fetchedUrls, u => u == "https://cum4k.example/video/i-let-him-grope-me-at-work");
+        Assert.DoesNotContain(fetchedUrls, u => u.Contains("rogerebert.com") || u.Contains("instagram.com") || u.Contains("de.m.wikipedia.org") || u.Contains("javstore.net"));
+        Assert.DoesNotContain(asset.Links, l => l.Href.Contains("rogerebert.com") || l.Href.Contains("instagram.com") || l.Href.Contains("de.m.wikipedia.org") || l.Href.Contains("javstore.net"));
+        Assert.DoesNotContain(asset.Media, m => m.Url.Contains("pics.dmm.co.jp"));
+        Assert.All(llmExtractPrompts, p => Assert.DoesNotContain("East of Eden", p));
+        Assert.All(llmExtractPrompts, p => Assert.DoesNotContain("Instagram", p));
+    }
 }

@@ -141,7 +141,8 @@ public sealed class Pipeline : IPipeline
 
                 case "extract":
                     var rawContent = bypassResult?.Html ?? fetchResult?.Html ?? string.Empty;
-                    var htmlContent = await PrepareExtractInputAsync(rawContent, cancellationToken);
+                    var extractQueryContext = intentResult?.CanonicalQuery ?? query;
+                    var htmlContent = await PrepareExtractInputAsync(rawContent, extractQueryContext, cancellationToken);
                     extractResult = await _extractSlice.ExecuteAsync(htmlContent, cancellationToken);
                     context.Items["extract"] = extractResult;
                     // Map all extracted fields into the asset
@@ -182,7 +183,7 @@ public sealed class Pipeline : IPipeline
                         asset = asset with { RawMetadata = extractResult.Data };
                     }
 
-                    var (media, links) = ExtractMediaAndLinks(asset.Id, rawContent, extractResult);
+                    var (media, links) = ExtractMediaAndLinks(asset.Id, rawContent, extractResult, extractQueryContext);
                     if (media.Count > 0 || links.Count > 0)
                     {
                         asset = asset with
@@ -247,7 +248,8 @@ public sealed class Pipeline : IPipeline
             var seenLinkUrls = new HashSet<string>(linkAcc.Select(l => l.Href), StringComparer.OrdinalIgnoreCase);
 
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { seedUrl };
-            var currentFrontier = ExtractLinks(seedHtml, _crawlConfig.FollowDomains)
+            var frontierQueryContext = intentResult?.CanonicalQuery ?? query;
+            var currentFrontier = ExtractLinks(seedHtml, _crawlConfig.FollowDomains, frontierQueryContext)
                 .Select(UrlNormalizer.Normalize)
                 .ToList();
             int totalFetched = 1; // seed already counted
@@ -358,7 +360,7 @@ public sealed class Pipeline : IPipeline
                         catch { /* ignore extract failure */ }
                     }
 
-                    var (bfsMedia, bfsLinks) = ExtractMediaAndLinks(asset.Id, bfsHtml, bfsExtract);
+                    var (bfsMedia, bfsLinks) = ExtractMediaAndLinks(asset.Id, bfsHtml, bfsExtract, searchTermContext);
                     foreach (var m in bfsMedia)
                     {
                         if (mediaAcc.Count < 16 && seenMediaUrls.Add(m.Url))
@@ -372,7 +374,7 @@ public sealed class Pipeline : IPipeline
 
                     // Collect links for the next depth level
                     if (depth < _crawlConfig.MaxDepth)
-                        nextFrontier.AddRange(ExtractLinks(bfsHtml, _crawlConfig.FollowDomains).Select(UrlNormalizer.Normalize));
+                        nextFrontier.AddRange(ExtractLinks(bfsHtml, _crawlConfig.FollowDomains, searchTermContext).Select(UrlNormalizer.Normalize));
                 }
 
                 currentFrontier = nextFrontier;
@@ -412,7 +414,7 @@ public sealed class Pipeline : IPipeline
         return asset;
     }
 
-    private async Task<string> PrepareExtractInputAsync(string rawContent, CancellationToken cancellationToken)
+    private async Task<string> PrepareExtractInputAsync(string rawContent, string? searchQuery, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(rawContent))
             return string.Empty;
@@ -420,13 +422,13 @@ public sealed class Pipeline : IPipeline
         if (IsHtml(rawContent))
             return (await _htmlToMarkdown.ExecuteAsync(rawContent, cancellationToken)).Markdown;
 
-        if (TryFormatSearchResultsMarkdown(rawContent, out var searchMarkdown))
+        if (TryFormatSearchResultsMarkdown(rawContent, searchQuery, out var searchMarkdown))
             return searchMarkdown;
 
         return rawContent;
     }
 
-    private static bool TryFormatSearchResultsMarkdown(string rawJson, out string markdown)
+    private static bool TryFormatSearchResultsMarkdown(string rawJson, string? searchQuery, out string markdown)
     {
         markdown = string.Empty;
         var trimmed = rawJson.TrimStart();
@@ -439,9 +441,13 @@ public sealed class Pipeline : IPipeline
             if (!doc.RootElement.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
                 return false;
 
+            var qText = !string.IsNullOrWhiteSpace(searchQuery)
+                ? searchQuery
+                : (doc.RootElement.TryGetProperty("query", out var qElem) ? qElem.GetString() : null);
+
             var sb = new System.Text.StringBuilder();
-            if (doc.RootElement.TryGetProperty("query", out var qElem) && qElem.GetString() is { Length: > 0 } q)
-                sb.AppendLine($"# Search Results for: {q}").AppendLine();
+            if (!string.IsNullOrWhiteSpace(qText))
+                sb.AppendLine($"# Search Results for: {qText}").AppendLine();
 
             var count = 0;
             foreach (var item in results.EnumerateArray())
@@ -458,6 +464,8 @@ public sealed class Pipeline : IPipeline
                     ?? GetStringProp(item, "thumbnail_src");
 
                 if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(url) && string.IsNullOrWhiteSpace(snippet))
+                    continue;
+                if (!IsRelevantSearchItem(url, title, snippet, qText))
                     continue;
 
                 count++;
@@ -488,7 +496,8 @@ public sealed class Pipeline : IPipeline
     private static (IReadOnlyList<AssetMedia> Media, IReadOnlyList<AssetLink> Links) ExtractMediaAndLinks(
         Guid assetId,
         string rawContent,
-        ExtractResult? extractResult)
+        ExtractResult? extractResult,
+        string? searchQuery = null)
     {
         var media = new List<AssetMedia>();
         var links = new List<AssetLink>();
@@ -499,6 +508,11 @@ public sealed class Pipeline : IPipeline
         {
             if (media.Count >= 5 || !IsHttpUrl(url) || !seenMedia.Add(url!))
                 return;
+            if (Uri.TryCreate(url!.Trim(), UriKind.Absolute, out var mediaUri) &&
+                !ShouldAllowMediaHostForQuery(mediaUri, searchQuery))
+            {
+                return;
+            }
 
             media.Add(new AssetMedia
             {
@@ -513,6 +527,8 @@ public sealed class Pipeline : IPipeline
         void AddLink(string? href, string? label, string rel)
         {
             if (links.Count >= 10 || !IsHttpUrl(href) || !seenLinks.Add(href!))
+                return;
+            if (Uri.TryCreate(href!.Trim(), UriKind.Absolute, out var linkUri) && IsNoisyCrawlUrl(linkUri))
                 return;
 
             links.Add(new AssetLink
@@ -543,8 +559,12 @@ public sealed class Pipeline : IPipeline
                 {
                     foreach (var item in results.EnumerateArray())
                     {
+                        var itemUrl = GetStringProp(item, "url");
                         var itemTitle = GetStringProp(item, "title");
-                        AddLink(GetStringProp(item, "url"), itemTitle, links.Count == 0 ? "source" : "related");
+                        var itemSnippet = GetStringProp(item, "content");
+                        if (!IsRelevantSearchItem(itemUrl, itemTitle, itemSnippet, searchQuery))
+                            continue;
+                        AddLink(itemUrl, itemTitle, links.Count == 0 ? "source" : "related");
                         AddMedia(GetStringProp(item, "img_src") ?? GetStringProp(item, "thumbnail") ?? GetStringProp(item, "thumbnail_src"), itemTitle ?? assetTitle);
                     }
                 }
@@ -695,7 +715,7 @@ public sealed class Pipeline : IPipeline
     /// Extracts absolute http(s) links from HTML anchors or SearXNG/DeepSearch JSON results,
     /// filtered by FollowDomains if non-empty.
     /// </summary>
-    private static List<string> ExtractLinks(string htmlOrJson, string[] followDomains)
+    private static List<string> ExtractLinks(string htmlOrJson, string[] followDomains, string? searchQuery = null)
     {
         var links = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -727,7 +747,13 @@ public sealed class Pipeline : IPipeline
                 if (doc.RootElement.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var item in results.EnumerateArray())
-                        TryAdd(GetStringProp(item, "url"));
+                    {
+                        var itemUrl = GetStringProp(item, "url");
+                        var itemTitle = GetStringProp(item, "title");
+                        var itemSnippet = GetStringProp(item, "content");
+                        if (IsRelevantSearchItem(itemUrl, itemTitle, itemSnippet, searchQuery))
+                            TryAdd(itemUrl);
+                    }
                 }
             }
             catch (JsonException) { }
@@ -745,11 +771,112 @@ public sealed class Pipeline : IPipeline
         var path = uri.AbsolutePath.ToLowerInvariant();
         if (host is "www.mi.com" or "mi.com" or "de.wikipedia.org" or "de.m.wikipedia.org" or "www.wikipedia.de" or "wikipedia.de" or "ticker.wikipedia.de" or "www.wikimedia.de" or "wikimedia.de"
             or "instagram.com" or "www.instagram.com" or "facebook.com" or "www.facebook.com" or "twitter.com" or "x.com" or "tiktok.com" or "www.tiktok.com"
-            or "vkvideo.ru" or "youtube.com" or "www.youtube.com" or "youtu.be" or "accounts.google.com")
+            or "vkvideo.ru" or "youtube.com" or "www.youtube.com" or "youtu.be" or "accounts.google.com"
+            or "polleverywhere.com" or "www.polleverywhere.com" or "lookmovie0.to" or "isaidub.green" or "hdmovie2a.asia"
+            || host.EndsWith(".mi.com", StringComparison.Ordinal)
+            || host.EndsWith(".instagram.com", StringComparison.Ordinal))
         {
             return true;
         }
-        return path is "/" or "/mainindex.html" or "/policies/" || path.StartsWith("/de/", StringComparison.Ordinal) && host.Contains("mi.com", StringComparison.Ordinal);
+        return path is "/" or "/mainindex.html" or "/policies/" or "/accounts/login/"
+            || (path.StartsWith("/de/", StringComparison.Ordinal) && host.Contains("mi.com", StringComparison.Ordinal));
+    }
+
+    private static readonly Regex JavCodeRegex = new(@"\b[a-z]{2,6}-\d{2,5}\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex YearTokenRegex = new(@"^(?:19|20)\d{2}$", RegexOptions.Compiled);
+
+    private static bool ShouldAllowMediaHostForQuery(Uri uri, string? query)
+    {
+        var host = uri.Host.ToLowerInvariant();
+        if (host is "pics.dmm.co.jp" or "javstore.net" or "img2.javstore.net" or "javarchive.com")
+        {
+            return !string.IsNullOrWhiteSpace(query) &&
+                   (query.Contains("jav", StringComparison.OrdinalIgnoreCase) || JavCodeRegex.IsMatch(query));
+        }
+        return true;
+    }
+
+    private static readonly HashSet<string> Stopwords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "film", "series", "movie", "trailer", "preview", "official", "with", "from", "that", "this",
+        "into", "your", "have", "about", "what", "when", "then", "work", "will", "were", "been",
+        "more", "some", "very", "just", "like", "make", "time", "only", "most", "scene", "video",
+        "free", "full", "review", "synopsis", "cast", "rating"
+    };
+
+    private static List<string> ExtractDistinctiveQueryTokens(string? query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return [];
+
+        return query
+            .Split([' ', '-', '_', '/', '.', ',', ':', ';', '"', '\'', '(', ')', '!', '?'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(w => new string(w.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant())
+            .Where(w => w.Length >= 4 && !Stopwords.Contains(w) && !YearTokenRegex.IsMatch(w))
+            .Distinct()
+            .ToList();
+    }
+
+    private static bool IsGenericWikipediaCollision(Uri uri, string combinedLowerText, string? query)
+    {
+        if (!uri.Host.EndsWith("wikipedia.org", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (string.IsNullOrWhiteSpace(query))
+            return false;
+
+        var q = query.ToLowerInvariant();
+        var wantsMedia = q.Contains("tv series", StringComparison.Ordinal) || q.Contains("series", StringComparison.Ordinal)
+                         || q.Contains("film", StringComparison.Ordinal) || q.Contains("movie", StringComparison.Ordinal);
+        if (!wantsMedia)
+            return false;
+
+        // Disambiguated media articles usually include _( or film/series keywords
+        if (uri.AbsolutePath.Contains("_series)", StringComparison.OrdinalIgnoreCase) ||
+            uri.AbsolutePath.Contains("_film)", StringComparison.OrdinalIgnoreCase) ||
+            uri.AbsolutePath.Contains("_TV_", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return !combinedLowerText.Contains("television", StringComparison.Ordinal) &&
+               !combinedLowerText.Contains("tv series", StringComparison.Ordinal) &&
+               !combinedLowerText.Contains("miniseries", StringComparison.Ordinal) &&
+               !combinedLowerText.Contains("directed by", StringComparison.Ordinal) &&
+               !combinedLowerText.Contains("science fiction", StringComparison.Ordinal) &&
+               !combinedLowerText.Contains("starring", StringComparison.Ordinal);
+    }
+
+    private static bool IsRelevantSearchItem(string? url, string? title, string? snippet, string? query)
+    {
+        if (!IsHttpUrl(url))
+            return false;
+
+        var uri = new Uri(url!.Trim(), UriKind.Absolute);
+        if (IsNoisyCrawlUrl(uri) || !ShouldAllowMediaHostForQuery(uri, query))
+            return false;
+
+        var host = uri.Host.ToLowerInvariant();
+        if (host is "javstore.net" or "www.javstore.net" or "javarchive.com" or "www.javarchive.com")
+        {
+            if (string.IsNullOrWhiteSpace(query) || (!query.Contains("jav", StringComparison.OrdinalIgnoreCase) && !JavCodeRegex.IsMatch(query)))
+                return false;
+        }
+
+        var combined = $"{uri.AbsoluteUri} {title} {snippet}".ToLowerInvariant();
+        if (IsGenericWikipediaCollision(uri, combined, query))
+            return false;
+
+        var tokens = ExtractDistinctiveQueryTokens(query);
+        if (tokens.Count == 0)
+            return true;
+
+        var matchCount = tokens.Count(t => combined.Contains(t, StringComparison.Ordinal));
+        var needed = tokens.Count >= 4 ? 2 : 1;
+        if (matchCount >= needed)
+            return true;
+
+        // Permit single strong distinctive title/studio token >= 7 chars (e.g. 'jodidamente', 'inception')
+        return tokens.Any(t => t.Length >= 7 && combined.Contains(t, StringComparison.Ordinal));
     }
 
     private static bool IsBfsPageRelevantToQuery(string url, string content, string query)
@@ -757,25 +884,25 @@ public sealed class Pipeline : IPipeline
         if (string.IsNullOrWhiteSpace(content))
             return false;
 
-        var header = content.Length > 1800 ? content[..1800].ToLowerInvariant() : content.ToLowerInvariant();
+        var header = content.Length > 1500 ? content[..1500].ToLowerInvariant() : content.ToLowerInvariant();
         var lowerUrl = url.ToLowerInvariant();
 
         if (header.Contains("enable javascript", StringComparison.Ordinal) && content.Length < 400)
             return false;
 
-        var tokens = query
-            .Split([' ', '-', '_', '/', '.', ',', ':', '"', '\'', '(', ')'], StringSplitOptions.RemoveEmptyEntries)
-            .Select(w => new string(w.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant())
-            .Where(w => w.Length >= 4 && w is not ("film" or "series" or "movie" or "trailer" or "preview" or "official" or "with" or "from" or "that" or "this"))
-            .Distinct()
-            .ToList();
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            if (IsNoisyCrawlUrl(uri) || IsGenericWikipediaCollision(uri, header, query))
+                return false;
+        }
 
+        var tokens = ExtractDistinctiveQueryTokens(query);
         if (tokens.Count == 0)
             return true;
 
         var matchCount = tokens.Count(t => lowerUrl.Contains(t, StringComparison.Ordinal) || header.Contains(t, StringComparison.Ordinal));
         var needed = tokens.Count >= 3 ? 2 : 1;
-        return matchCount >= needed;
+        return matchCount >= needed || tokens.Any(t => t.Length >= 7 && (lowerUrl.Contains(t, StringComparison.Ordinal) || header.Contains(t, StringComparison.Ordinal)));
     }
 
     private static string BuildSearchUrl(string query)

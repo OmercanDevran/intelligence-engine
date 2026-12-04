@@ -118,6 +118,7 @@ public sealed class DeepSearchSlice : IDeepSearchSlice
 
         var systemPrompt = $"""
             You are a neutral metadata search query builder. Given a title or topic (including films, TV shows, or adult entertainment titles), generate {_searchModeConfig.SubQueryCount} concise web search engine queries to find official synopsis, cast/performers, reviews, and media previews.
+            Every sub-query MUST include the exact title (or quoted title) and studio/year/media type if given; never generate broad or unrelated queries.
             Respond ONLY with a valid JSON array of strings (no markdown fences, no explanation).
             Example: ["sub-query 1", "sub-query 2"]
             """;
@@ -147,9 +148,9 @@ public sealed class DeepSearchSlice : IDeepSearchSlice
 
             if (subQueries.Count > 0)
             {
-                if (!subQueries.Contains(query, StringComparer.OrdinalIgnoreCase) && subQueries.Count < _searchModeConfig.SubQueryCount)
+                if (!subQueries.Contains(query, StringComparer.OrdinalIgnoreCase))
                     subQueries.Insert(0, query);
-                return subQueries;
+                return subQueries.Take(_searchModeConfig.SubQueryCount).ToList();
             }
         }
         catch
