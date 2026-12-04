@@ -22,13 +22,13 @@ engines:
     disabled: true
   - name: brave
     disabled: true
+  - name: wikipedia
+    disabled: true
   - name: bing
     disabled: false
   - name: yahoo
     disabled: false
   - name: yandex
-    disabled: false
-  - name: wikipedia
     disabled: false
   - name: imdb
     disabled: false

@@ -327,6 +327,10 @@ public sealed class Pipeline : IPipeline
                         ? (await _htmlToMarkdown.ExecuteAsync(bfsHtml, cancellationToken)).Markdown
                         : bfsHtml;
 
+                    var searchTermContext = intentResult?.CanonicalQuery ?? query;
+                    if (!IsBfsPageRelevantToQuery(url, bfsContent, searchTermContext))
+                        continue;
+
                     ExtractResult? bfsExtract = null;
                     if (!string.IsNullOrWhiteSpace(bfsContent) && bfsContent.Length >= 80)
                     {
@@ -701,6 +705,8 @@ public sealed class Pipeline : IPipeline
             if (!IsHttpUrl(rawUrl))
                 return;
             var uri = new Uri(rawUrl!.Trim(), UriKind.Absolute);
+            if (IsNoisyCrawlUrl(uri))
+                return;
             if (followDomains.Length > 0)
             {
                 var host = uri.Host;
@@ -731,6 +737,45 @@ public sealed class Pipeline : IPipeline
             TryAdd(match.Groups[1].Value);
 
         return links;
+    }
+
+    private static bool IsNoisyCrawlUrl(Uri uri)
+    {
+        var host = uri.Host.ToLowerInvariant();
+        var path = uri.AbsolutePath.ToLowerInvariant();
+        if (host is "www.mi.com" or "mi.com" or "de.wikipedia.org" or "de.m.wikipedia.org" or "www.wikipedia.de" or "wikipedia.de" or "ticker.wikipedia.de" or "www.wikimedia.de" or "wikimedia.de"
+            or "instagram.com" or "www.instagram.com" or "facebook.com" or "www.facebook.com" or "twitter.com" or "x.com" or "tiktok.com" or "www.tiktok.com"
+            or "vkvideo.ru" or "youtube.com" or "www.youtube.com" or "youtu.be" or "accounts.google.com")
+        {
+            return true;
+        }
+        return path is "/" or "/mainindex.html" or "/policies/" || path.StartsWith("/de/", StringComparison.Ordinal) && host.Contains("mi.com", StringComparison.Ordinal);
+    }
+
+    private static bool IsBfsPageRelevantToQuery(string url, string content, string query)
+    {
+        if (string.IsNullOrWhiteSpace(content))
+            return false;
+
+        var header = content.Length > 1800 ? content[..1800].ToLowerInvariant() : content.ToLowerInvariant();
+        var lowerUrl = url.ToLowerInvariant();
+
+        if (header.Contains("enable javascript", StringComparison.Ordinal) && content.Length < 400)
+            return false;
+
+        var tokens = query
+            .Split([' ', '-', '_', '/', '.', ',', ':', '"', '\'', '(', ')'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(w => new string(w.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant())
+            .Where(w => w.Length >= 4 && w is not ("film" or "series" or "movie" or "trailer" or "preview" or "official" or "with" or "from" or "that" or "this"))
+            .Distinct()
+            .ToList();
+
+        if (tokens.Count == 0)
+            return true;
+
+        var matchCount = tokens.Count(t => lowerUrl.Contains(t, StringComparison.Ordinal) || header.Contains(t, StringComparison.Ordinal));
+        var needed = tokens.Count >= 3 ? 2 : 1;
+        return matchCount >= needed;
     }
 
     private static string BuildSearchUrl(string query)
